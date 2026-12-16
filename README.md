@@ -130,17 +130,31 @@ On 16 real-world open-source C11 and C++17 repositories (`7` C11: `c-ares`, `cta
 ## Prerequisites
 
 - **OS**: Linux (tested on Ubuntu 22.04 / 24.04 x86_64)
-- **Python**: `>= 3.11` (Stage D offline scanning also runs cleanly on Python 3.10+)
-- **Compiler & LLVM Toolchain**: `clang-18`, `clang++-18`, `llvm-symbolizer-18`, `llvm-profdata-18`, `llvm-cov-18` (required for Stages A, B, and E)
+- **Python**: `>= 3.11` (zero third-party pip runtime dependencies; `pytest` only for tests; Stage D scanning also runs on Python 3.10+)
 - **CodeQL CLI**: `2.27.2` (with C/C++ standard library packs under `$ROOTQL_CODEQL_DIR/packages`)
-- **Docker** *(optional)*: Used for isolated execution of CodeQL query evaluation and dynamic sanitizer witnesses
+- **Docker**: Required for isolated CodeQL query execution (`Stage C`/`D`) and sandboxed sanitizer witness execution (`Stage A`/`B`/`E`)
+- **Compiler & LLVM Toolchain** *(required for Stages A, B, E and source-tree builds)*: `clang-18`, `clang++-18`, `llvm-18` (`llvm-symbolizer-18`, `llvm-profdata-18`, `llvm-cov-18`), and `binutils` (`c++filt`)
 
-Configure the CodeQL toolchain location via environment variable:
+Install host toolchain packages on Ubuntu 24.04:
+
+```bash
+sudo apt-get update && sudo apt-get install -y clang-18 llvm-18 binutils docker.io
+```
+
+Build the minimal offline sandbox image from the included `Dockerfile`:
+
+```bash
+docker build -t rootql-sandbox:latest .
+```
+
+Configure the CodeQL toolchain location (and optional custom sandbox image name) via environment variables:
 
 ```bash
 export ROOTQL_CODEQL_DIR=/path/to/codeql-2.27.2
-# Backward-compatible alias also supported:
+export ROOTQL_SANDBOX_IMAGE=rootql-sandbox:latest
+# Backward-compatible aliases also supported:
 # export VARYROOT_CODEQL_DIR=/path/to/codeql-2.27.2
+# export VARYROOT_SANDBOX_IMAGE=rootql-sandbox:latest
 ```
 
 Install the package in editable mode (or run directly via `python3 -m varyroot_v2`):
@@ -253,6 +267,7 @@ RootQL/
 │   ├── pipeline.py        # Unified run / scan orchestration
 │   ├── report.py          # JSON / SARIF 2.1.0 / Markdown reporting
 │   └── __main__.py        # CLI entry point
+├── Dockerfile             # Minimal Ubuntu 24.04 runtime image for offline sandboxed execution
 ├── pyproject.toml         # Package & pytest configuration
 └── README.md
 ```
