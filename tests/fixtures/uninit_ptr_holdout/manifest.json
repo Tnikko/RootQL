@@ -1,0 +1,118 @@
+{
+  "cases": [
+    {
+      "case_id": "blind_uninit_deref",
+      "source_relpath": "blind_uninit_deref.c",
+      "target_function": "eval_uninit_deref",
+      "expected": "alert",
+      "target_sink_spans": [
+        {
+          "begin": [
+            5,
+            65
+          ],
+          "end": [
+            5,
+            68
+          ]
+        }
+      ],
+      "axis": "conditional_uninit_deref"
+    },
+    {
+      "case_id": "blind_uninit_free",
+      "source_relpath": "blind_uninit_free.c",
+      "target_function": "eval_uninit_free",
+      "expected": "alert",
+      "target_sink_spans": [
+        {
+          "begin": [
+            5,
+            69
+          ],
+          "end": [
+            5,
+            75
+          ]
+        }
+      ],
+      "axis": "uninit_ptr_free"
+    },
+    {
+      "case_id": "blind_uninit_nonexit",
+      "source_relpath": "blind_uninit_nonexit.c",
+      "target_function": "eval_uninit_nonexit",
+      "expected": "alert",
+      "target_sink_spans": [
+        {
+          "begin": [
+            5,
+            90
+          ],
+          "end": [
+            5,
+            93
+          ]
+        }
+      ],
+      "axis": "non_exiting_uninit_branch"
+    },
+    {
+      "case_id": "blind_uninit_guard",
+      "source_relpath": "blind_uninit_guard.c",
+      "target_function": "eval_uninit_guard",
+      "expected": "quiet",
+      "target_sink_spans": [
+        {
+          "begin": [
+            5,
+            81
+          ],
+          "end": [
+            5,
+            84
+          ]
+        }
+      ],
+      "axis": "early_return_uninit_branch"
+    },
+    {
+      "case_id": "blind_uninit_both",
+      "source_relpath": "blind_uninit_both.c",
+      "target_function": "eval_uninit_both",
+      "expected": "quiet",
+      "target_sink_spans": [
+        {
+          "begin": [
+            5,
+            78
+          ],
+          "end": [
+            5,
+            81
+          ]
+        }
+      ],
+      "axis": "both_branches_init"
+    },
+    {
+      "case_id": "blind_uninit_outparam",
+      "source_relpath": "blind_uninit_outparam.c",
+      "target_function": "eval_uninit_outparam",
+      "expected": "quiet",
+      "target_sink_spans": [
+        {
+          "begin": [
+            6,
+            60
+          ],
+          "end": [
+            6,
+            63
+          ]
+        }
+      ],
+      "axis": "out_param_helper_init"
+    }
+  ]
+}

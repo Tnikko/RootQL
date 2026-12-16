@@ -1,0 +1,6 @@
+{
+  "origin": "synthetic_smoke",
+  "family": "dbz",
+  "target_function": "compute_ratio",
+  "std": "c11"
+}

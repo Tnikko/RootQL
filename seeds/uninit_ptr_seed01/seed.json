@@ -1,0 +1,6 @@
+{
+  "origin": "synthetic_smoke",
+  "family": "uninit_ptr",
+  "target_function": "read_item",
+  "std": "c11"
+}

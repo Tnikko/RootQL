@@ -1,0 +1,6 @@
+{
+  "origin": "synthetic_smoke",
+  "family": "oob",
+  "target_function": "read_slot",
+  "std": "c11"
+}

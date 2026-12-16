@@ -1,0 +1,12 @@
+--- before_fn.c
++++ after_fn.c
+@@ -4,5 +4,9 @@
+     if (idx < 0) {
+         return -1;
+     }
++    if (idx >= 8) {
++        log_oob("oob");
++        return -1;
++    }
+     return table[idx];
+ }

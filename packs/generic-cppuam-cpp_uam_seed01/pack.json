@@ -1,0 +1,40 @@
+{
+  "calibration_bundle_sha256": "d083cf22f33929cb20d2e16983a4dca2e7fc82e71a232bd807be3a6194fda006",
+  "contract_file": "generic_cppuam_contract.qll",
+  "contract_signatures": {
+    "customMoveConsumeCall": "FunctionCall call, int argIndex"
+  },
+  "csv_columns": [
+    "path",
+    "sl",
+    "sc",
+    "el",
+    "ec",
+    "kind",
+    "source_call",
+    "slot",
+    "multiplicity",
+    "function",
+    "source_sl",
+    "source_sc",
+    "source_el",
+    "source_ec"
+  ],
+  "default_priority": 9,
+  "family": "cpp_uam",
+  "language": "c++",
+  "pack_key": "generic-cppuam-cpp_uam_seed01",
+  "q0_query": "generic_cppuam_q0.ql",
+  "qstar_query": "generic_cppuam_qstar.ql",
+  "seed_id": "cpp_uam_seed01",
+  "slot_priorities": {
+    "by_value_move_call": 2,
+    "contract_move_consume": 1,
+    "std_move_transfer": 3
+  },
+  "slots": [
+    "std_move_transfer",
+    "by_value_move_call",
+    "contract_move_consume"
+  ]
+}

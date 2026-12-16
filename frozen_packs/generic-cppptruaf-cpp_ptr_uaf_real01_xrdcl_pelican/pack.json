@@ -1,0 +1,40 @@
+{
+  "calibration_bundle_sha256": "6456c2fac7be81dc1e14c84ec542ec404e2003414ec589914f27825feb34e4d6",
+  "contract_file": "generic_cppptruaf_contract.qll",
+  "contract_signatures": {
+    "customOwnerInvalidateCall": "FunctionCall call, int argIndex"
+  },
+  "csv_columns": [
+    "path",
+    "sl",
+    "sc",
+    "el",
+    "ec",
+    "kind",
+    "source_call",
+    "slot",
+    "multiplicity",
+    "function",
+    "source_sl",
+    "source_sc",
+    "source_el",
+    "source_ec"
+  ],
+  "default_priority": 9,
+  "family": "cpp_ptr_uaf",
+  "language": "c++",
+  "pack_key": "generic-cppptruaf-cpp_ptr_uaf_real01_xrdcl_pelican",
+  "q0_query": "generic_cppptruaf_q0.ql",
+  "qstar_query": "generic_cppptruaf_qstar.ql",
+  "seed_id": "cpp_ptr_uaf_real01_xrdcl_pelican",
+  "slot_priorities": {
+    "contract_owner_invalidate": 1,
+    "owner_by_value_move": 2,
+    "owner_reset_or_reassign": 3
+  },
+  "slots": [
+    "owner_reset_or_reassign",
+    "owner_by_value_move",
+    "contract_owner_invalidate"
+  ]
+}

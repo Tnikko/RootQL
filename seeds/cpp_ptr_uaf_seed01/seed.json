@@ -1,0 +1,1 @@
+{"origin": "synthetic_smoke", "family": "cpp_ptr_uaf", "target_function": "read_entry", "std": "c++17"}

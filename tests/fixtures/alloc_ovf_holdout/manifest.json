@@ -1,0 +1,118 @@
+{
+  "cases": [
+    {
+      "case_id": "blind_alloc_mul",
+      "source_relpath": "blind_alloc_mul.c",
+      "target_function": "eval_alloc_mul",
+      "expected": "alert",
+      "target_sink_spans": [
+        {
+          "begin": [
+            5,
+            15
+          ],
+          "end": [
+            5,
+            44
+          ]
+        }
+      ],
+      "axis": "mul_size_overflow"
+    },
+    {
+      "case_id": "blind_alloc_add",
+      "source_relpath": "blind_alloc_add.c",
+      "target_function": "eval_alloc_add",
+      "expected": "alert",
+      "target_sink_spans": [
+        {
+          "begin": [
+            4,
+            15
+          ],
+          "end": [
+            4,
+            30
+          ]
+        }
+      ],
+      "axis": "add_size_overflow"
+    },
+    {
+      "case_id": "blind_alloc_realloc",
+      "source_relpath": "blind_alloc_realloc.c",
+      "target_function": "eval_alloc_realloc",
+      "expected": "alert",
+      "target_sink_spans": [
+        {
+          "begin": [
+            4,
+            15
+          ],
+          "end": [
+            4,
+            34
+          ]
+        }
+      ],
+      "axis": "realloc_size_overflow"
+    },
+    {
+      "case_id": "blind_alloc_divguard",
+      "source_relpath": "blind_alloc_divguard.c",
+      "target_function": "eval_alloc_divguard",
+      "expected": "quiet",
+      "target_sink_spans": [
+        {
+          "begin": [
+            6,
+            15
+          ],
+          "end": [
+            6,
+            44
+          ]
+        }
+      ],
+      "axis": "early_return_ovf_guard"
+    },
+    {
+      "case_id": "blind_alloc_builtin",
+      "source_relpath": "blind_alloc_builtin.c",
+      "target_function": "eval_alloc_builtin",
+      "expected": "quiet",
+      "target_sink_spans": [
+        {
+          "begin": [
+            7,
+            15
+          ],
+          "end": [
+            7,
+            27
+          ]
+        }
+      ],
+      "axis": "builtin_overflow_check"
+    },
+    {
+      "case_id": "blind_alloc_calloc",
+      "source_relpath": "blind_alloc_calloc.c",
+      "target_function": "eval_alloc_calloc",
+      "expected": "quiet",
+      "target_sink_spans": [
+        {
+          "begin": [
+            5,
+            15
+          ],
+          "end": [
+            5,
+            43
+          ]
+        }
+      ],
+      "axis": "safe_calloc_allocator"
+    }
+  ]
+}

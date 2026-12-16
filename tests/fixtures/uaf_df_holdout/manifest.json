@@ -1,0 +1,118 @@
+{
+  "cases": [
+    {
+      "case_id": "blind_uaf_direct",
+      "source_relpath": "blind_uaf_direct.c",
+      "target_function": "eval_uaf_direct",
+      "expected": "alert",
+      "target_sink_spans": [
+        {
+          "begin": [
+            12,
+            12
+          ],
+          "end": [
+            12,
+            17
+          ]
+        }
+      ],
+      "axis": "direct_uaf_deref"
+    },
+    {
+      "case_id": "blind_df_nonexit",
+      "source_relpath": "blind_df_nonexit.c",
+      "target_function": "eval_df_nonexit",
+      "expected": "alert",
+      "target_sink_spans": [
+        {
+          "begin": [
+            12,
+            5
+          ],
+          "end": [
+            12,
+            11
+          ]
+        }
+      ],
+      "axis": "double_free_direct"
+    },
+    {
+      "case_id": "blind_uaf_alias",
+      "source_relpath": "blind_uaf_alias.c",
+      "target_function": "eval_uaf_alias",
+      "expected": "alert",
+      "target_sink_spans": [
+        {
+          "begin": [
+            13,
+            12
+          ],
+          "end": [
+            13,
+            17
+          ]
+        }
+      ],
+      "axis": "alias_uaf_or_df"
+    },
+    {
+      "case_id": "blind_uaf_return",
+      "source_relpath": "blind_uaf_return.c",
+      "target_function": "eval_uaf_return",
+      "expected": "quiet",
+      "target_sink_spans": [
+        {
+          "begin": [
+            12,
+            13
+          ],
+          "end": [
+            12,
+            18
+          ]
+        }
+      ],
+      "axis": "early_return_after_free"
+    },
+    {
+      "case_id": "blind_df_nullreset",
+      "source_relpath": "blind_df_nullreset.c",
+      "target_function": "eval_df_nullreset",
+      "expected": "quiet",
+      "target_sink_spans": [
+        {
+          "begin": [
+            12,
+            5
+          ],
+          "end": [
+            12,
+            11
+          ]
+        }
+      ],
+      "axis": "null_reset_after_free"
+    },
+    {
+      "case_id": "blind_uaf_exclusive",
+      "source_relpath": "blind_uaf_exclusive.c",
+      "target_function": "eval_uaf_exclusive",
+      "expected": "quiet",
+      "target_sink_spans": [
+        {
+          "begin": [
+            13,
+            16
+          ],
+          "end": [
+            13,
+            21
+          ]
+        }
+      ],
+      "axis": "exclusive_branch_free"
+    }
+  ]
+}

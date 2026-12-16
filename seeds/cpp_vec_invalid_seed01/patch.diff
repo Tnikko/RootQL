@@ -1,0 +1,10 @@
+--- before_fn.cpp
++++ after_fn.cpp
+@@ -3,6 +3,7 @@
+     int *first = slots.data();
+     if (append_extra) {
+         slots.push_back(base + 2);
++        return -1;
+     }
+     return *first;
+ }

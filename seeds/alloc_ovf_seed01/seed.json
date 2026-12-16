@@ -1,0 +1,6 @@
+{
+  "origin": "synthetic_smoke",
+  "family": "alloc_ovf",
+  "target_function": "alloc_items",
+  "std": "c11"
+}

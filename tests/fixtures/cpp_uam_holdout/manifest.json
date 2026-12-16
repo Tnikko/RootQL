@@ -1,0 +1,156 @@
+{
+  "cases": [
+    {
+      "case_id": "blind_move_assign",
+      "source_relpath": "blind_move_assign.cpp",
+      "target_function": "eval_move_assign",
+      "expected": "alert",
+      "target_sink_spans": [
+        {
+          "begin": [
+            7,
+            35
+          ],
+          "end": [
+            7,
+            38
+          ]
+        }
+      ],
+      "axis": "direct_uam_move_assign"
+    },
+    {
+      "case_id": "blind_by_value_deref",
+      "source_relpath": "blind_by_value_deref.cpp",
+      "target_function": "eval_by_value_deref",
+      "expected": "alert",
+      "target_sink_spans": [
+        {
+          "begin": [
+            7,
+            54
+          ],
+          "end": [
+            7,
+            55
+          ]
+        }
+      ],
+      "axis": "uam_by_value_call"
+    },
+    {
+      "case_id": "blind_cond_move",
+      "source_relpath": "blind_cond_move.cpp",
+      "target_function": "eval_cond_move",
+      "expected": "alert",
+      "target_sink_spans": [
+        {
+          "begin": [
+            7,
+            62
+          ],
+          "end": [
+            7,
+            65
+          ]
+        }
+      ],
+      "axis": "conditional_move_unguarded"
+    },
+    {
+      "case_id": "blind_raw_get",
+      "source_relpath": "blind_raw_get.cpp",
+      "target_function": "eval_raw_get",
+      "expected": "alert",
+      "target_sink_spans": [
+        {
+          "begin": [
+            7,
+            65
+          ],
+          "end": [
+            7,
+            68
+          ]
+        }
+      ],
+      "axis": "raw_get_after_move"
+    },
+    {
+      "case_id": "blind_early_return",
+      "source_relpath": "blind_early_return.cpp",
+      "target_function": "eval_early_return",
+      "expected": "quiet",
+      "target_sink_spans": [
+        {
+          "begin": [
+            7,
+            88
+          ],
+          "end": [
+            7,
+            91
+          ]
+        }
+      ],
+      "axis": "early_return_guard"
+    },
+    {
+      "case_id": "blind_pos_branch",
+      "source_relpath": "blind_pos_branch.cpp",
+      "target_function": "eval_pos_branch",
+      "expected": "quiet",
+      "target_sink_spans": [
+        {
+          "begin": [
+            7,
+            72
+          ],
+          "end": [
+            7,
+            75
+          ]
+        }
+      ],
+      "axis": "positive_branch_guard"
+    },
+    {
+      "case_id": "blind_reinit_reset",
+      "source_relpath": "blind_reinit_reset.cpp",
+      "target_function": "eval_reinit_reset",
+      "expected": "quiet",
+      "target_sink_spans": [
+        {
+          "begin": [
+            7,
+            105
+          ],
+          "end": [
+            7,
+            108
+          ]
+        }
+      ],
+      "axis": "reinit_reset_guard"
+    },
+    {
+      "case_id": "blind_excl_else",
+      "source_relpath": "blind_excl_else.cpp",
+      "target_function": "eval_excl_else",
+      "expected": "quiet",
+      "target_sink_spans": [
+        {
+          "begin": [
+            7,
+            79
+          ],
+          "end": [
+            7,
+            82
+          ]
+        }
+      ],
+      "axis": "exclusive_else_branch"
+    }
+  ]
+}

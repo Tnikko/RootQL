@@ -1,0 +1,10 @@
+--- before_fn.cpp
++++ after_fn.cpp
+@@ -1,6 +1,7 @@
+ int process_pkt(std::unique_ptr<Packet> pkt, int transfer) {
+     if (transfer) {
+         enqueue_packet(std::move(pkt));
+     }
++    if (!pkt) { log_err("moved"); return -1; }
+     return pkt->len;
+ }

@@ -1,0 +1,118 @@
+{
+  "cases": [
+    {
+      "case_id": "blind_oob_upper",
+      "source_relpath": "blind_oob_upper.c",
+      "target_function": "eval_oob_upper",
+      "expected": "alert",
+      "target_sink_spans": [
+        {
+          "begin": [
+            4,
+            12
+          ],
+          "end": [
+            4,
+            19
+          ]
+        }
+      ],
+      "axis": "direct_oob_index"
+    },
+    {
+      "case_id": "blind_oob_negidx",
+      "source_relpath": "blind_oob_negidx.c",
+      "target_function": "eval_oob_negidx",
+      "expected": "alert",
+      "target_sink_spans": [
+        {
+          "begin": [
+            4,
+            12
+          ],
+          "end": [
+            4,
+            19
+          ]
+        }
+      ],
+      "axis": "negative_index_oob"
+    },
+    {
+      "case_id": "blind_oob_copy",
+      "source_relpath": "blind_oob_copy.c",
+      "target_function": "eval_oob_copy",
+      "expected": "alert",
+      "target_sink_spans": [
+        {
+          "begin": [
+            5,
+            5
+          ],
+          "end": [
+            5,
+            23
+          ]
+        }
+      ],
+      "axis": "oob_lib_copy_sink"
+    },
+    {
+      "case_id": "blind_oob_guard",
+      "source_relpath": "blind_oob_guard.c",
+      "target_function": "eval_oob_guard",
+      "expected": "quiet",
+      "target_sink_spans": [
+        {
+          "begin": [
+            4,
+            12
+          ],
+          "end": [
+            4,
+            19
+          ]
+        }
+      ],
+      "axis": "early_return_bounds_guard"
+    },
+    {
+      "case_id": "blind_oob_clamp",
+      "source_relpath": "blind_oob_clamp.c",
+      "target_function": "eval_oob_clamp",
+      "expected": "quiet",
+      "target_sink_spans": [
+        {
+          "begin": [
+            6,
+            5
+          ],
+          "end": [
+            6,
+            23
+          ]
+        }
+      ],
+      "axis": "clamp_bound"
+    },
+    {
+      "case_id": "blind_oob_loop",
+      "source_relpath": "blind_oob_loop.c",
+      "target_function": "eval_oob_loop",
+      "expected": "quiet",
+      "target_sink_spans": [
+        {
+          "begin": [
+            4,
+            51
+          ],
+          "end": [
+            4,
+            56
+          ]
+        }
+      ],
+      "axis": "bounded_loop_index"
+    }
+  ]
+}

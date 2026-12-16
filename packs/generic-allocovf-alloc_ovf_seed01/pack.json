@@ -1,0 +1,43 @@
+{
+  "calibration_bundle_sha256": "07ed718eaf2a241566dd1530fbd47991950a805e1e9ffe0d6b3aff0150015a1a",
+  "contract_file": "generic_allocovf_contract.qll",
+  "contract_signatures": {
+    "customAllocCall": "FunctionCall call, int sizeIndex",
+    "customSafeAllocCall": "FunctionCall call"
+  },
+  "csv_columns": [
+    "path",
+    "sl",
+    "sc",
+    "el",
+    "ec",
+    "kind",
+    "source_call",
+    "slot",
+    "multiplicity",
+    "function",
+    "source_sl",
+    "source_sc",
+    "source_el",
+    "source_ec"
+  ],
+  "default_priority": 9,
+  "family": "alloc_ovf",
+  "language": "c",
+  "pack_key": "generic-allocovf-alloc_ovf_seed01",
+  "q0_query": "generic_allocovf_q0.ql",
+  "qstar_query": "generic_allocovf_qstar.ql",
+  "seed_id": "alloc_ovf_seed01",
+  "slot_priorities": {
+    "contract_alloc_ovf": 1,
+    "std_alloc_add_ovf": 3,
+    "std_alloc_mul_ovf": 2,
+    "std_alloc_narrow_ovf": 4
+  },
+  "slots": [
+    "std_alloc_mul_ovf",
+    "std_alloc_add_ovf",
+    "std_alloc_narrow_ovf",
+    "contract_alloc_ovf"
+  ]
+}

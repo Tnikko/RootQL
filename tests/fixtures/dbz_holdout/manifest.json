@@ -1,0 +1,118 @@
+{
+  "cases": [
+    {
+      "case_id": "blind_dbz_div",
+      "source_relpath": "blind_dbz_div.c",
+      "target_function": "eval_dbz_div",
+      "expected": "alert",
+      "target_sink_spans": [
+        {
+          "begin": [
+            2,
+            12
+          ],
+          "end": [
+            2,
+            20
+          ]
+        }
+      ],
+      "axis": "direct_div_zero"
+    },
+    {
+      "case_id": "blind_dbz_rem",
+      "source_relpath": "blind_dbz_rem.c",
+      "target_function": "eval_dbz_rem",
+      "expected": "alert",
+      "target_sink_spans": [
+        {
+          "begin": [
+            2,
+            12
+          ],
+          "end": [
+            2,
+            20
+          ]
+        }
+      ],
+      "axis": "direct_rem_zero"
+    },
+    {
+      "case_id": "blind_dbz_nonexit",
+      "source_relpath": "blind_dbz_nonexit.c",
+      "target_function": "eval_dbz_nonexit",
+      "expected": "alert",
+      "target_sink_spans": [
+        {
+          "begin": [
+            2,
+            53
+          ],
+          "end": [
+            2,
+            61
+          ]
+        }
+      ],
+      "axis": "non_exiting_zero_check"
+    },
+    {
+      "case_id": "blind_dbz_guard",
+      "source_relpath": "blind_dbz_guard.c",
+      "target_function": "eval_dbz_guard",
+      "expected": "quiet",
+      "target_sink_spans": [
+        {
+          "begin": [
+            2,
+            39
+          ],
+          "end": [
+            2,
+            47
+          ]
+        }
+      ],
+      "axis": "early_return_zero_guard"
+    },
+    {
+      "case_id": "blind_dbz_ternary",
+      "source_relpath": "blind_dbz_ternary.c",
+      "target_function": "eval_dbz_ternary",
+      "expected": "quiet",
+      "target_sink_spans": [
+        {
+          "begin": [
+            2,
+            22
+          ],
+          "end": [
+            2,
+            30
+          ]
+        }
+      ],
+      "axis": "ternary_zero_guard"
+    },
+    {
+      "case_id": "blind_dbz_loop",
+      "source_relpath": "blind_dbz_loop.c",
+      "target_function": "eval_dbz_loop",
+      "expected": "quiet",
+      "target_sink_spans": [
+        {
+          "begin": [
+            2,
+            56
+          ],
+          "end": [
+            2,
+            64
+          ]
+        }
+      ],
+      "axis": "positive_loop_induction"
+    }
+  ]
+}

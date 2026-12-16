@@ -1,0 +1,36 @@
+{
+  "calibration_bundle_sha256": "8185050b9270bd3a5d1e9a0c74ca0cc2d30f72db3eef0cce8eab82b2231e37d7",
+  "contract_file": "generic_dbz_contract.qll",
+  "contract_signatures": {},
+  "csv_columns": [
+    "path",
+    "sl",
+    "sc",
+    "el",
+    "ec",
+    "kind",
+    "source_call",
+    "slot",
+    "multiplicity",
+    "function",
+    "source_sl",
+    "source_sc",
+    "source_el",
+    "source_ec"
+  ],
+  "default_priority": 9,
+  "family": "dbz",
+  "language": "c",
+  "pack_key": "generic-dbz-dbz_real01_libtiff",
+  "q0_query": "generic_dbz_q0.ql",
+  "qstar_query": "generic_dbz_qstar.ql",
+  "seed_id": "dbz_real01_libtiff",
+  "slot_priorities": {
+    "std_div_zero": 1,
+    "std_rem_zero": 2
+  },
+  "slots": [
+    "std_div_zero",
+    "std_rem_zero"
+  ]
+}

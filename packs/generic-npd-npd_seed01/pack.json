@@ -1,0 +1,44 @@
+{
+  "calibration_bundle_sha256": "91b7f4192e867a7e32d3f664cac0943ca3a70e1548c48fb33992365a38bb1a3d",
+  "contract_file": "generic_npd_contract.qll",
+  "contract_signatures": {
+    "customNonnullArgument": "FunctionCall call, int index",
+    "customNullableOutputValue": "Expr value, string slot",
+    "customNullableReturn": "FunctionCall call"
+  },
+  "csv_columns": [
+    "path",
+    "sl",
+    "sc",
+    "el",
+    "ec",
+    "kind",
+    "source_call",
+    "slot",
+    "multiplicity",
+    "function",
+    "source_sl",
+    "source_sc",
+    "source_el",
+    "source_ec"
+  ],
+  "default_priority": 9,
+  "family": "npd",
+  "language": "c",
+  "pack_key": "generic-npd-npd_seed01",
+  "q0_query": "generic_npd_q0.ql",
+  "qstar_query": "generic_npd_qstar.ql",
+  "seed_id": "npd_seed01",
+  "slot_priorities": {
+    "contract_nullable_output": 2,
+    "contract_nullable_return": 1,
+    "local_nullable_return": 4,
+    "std_nullable_return": 3
+  },
+  "slots": [
+    "std_nullable_return",
+    "local_nullable_return",
+    "contract_nullable_return",
+    "contract_nullable_output"
+  ]
+}

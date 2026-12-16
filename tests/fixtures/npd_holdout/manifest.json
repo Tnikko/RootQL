@@ -1,0 +1,80 @@
+{
+  "cases": [
+    {
+      "case_id": "blind_direct",
+      "source_relpath": "blind_direct.c",
+      "target_function": "eval_direct",
+      "expected": "alert",
+      "target_sink_spans": [
+        {
+          "begin": [
+            10,
+            10
+          ],
+          "end": [
+            10,
+            17
+          ]
+        }
+      ],
+      "axis": "direct_unguarded"
+    },
+    {
+      "case_id": "blind_nonexit",
+      "source_relpath": "blind_nonexit.c",
+      "target_function": "eval_nonexit",
+      "expected": "alert",
+      "target_sink_spans": [
+        {
+          "begin": [
+            11,
+            10
+          ],
+          "end": [
+            11,
+            17
+          ]
+        }
+      ],
+      "axis": "non_exiting_check"
+    },
+    {
+      "case_id": "blind_return",
+      "source_relpath": "blind_return.c",
+      "target_function": "eval_return",
+      "expected": "quiet",
+      "target_sink_spans": [
+        {
+          "begin": [
+            11,
+            10
+          ],
+          "end": [
+            11,
+            17
+          ]
+        }
+      ],
+      "axis": "early_return_guard"
+    },
+    {
+      "case_id": "blind_rebind",
+      "source_relpath": "blind_rebind.c",
+      "target_function": "eval_rebind",
+      "expected": "quiet",
+      "target_sink_spans": [
+        {
+          "begin": [
+            12,
+            10
+          ],
+          "end": [
+            12,
+            17
+          ]
+        }
+      ],
+      "axis": "dominating_outer_rebind"
+    }
+  ]
+}

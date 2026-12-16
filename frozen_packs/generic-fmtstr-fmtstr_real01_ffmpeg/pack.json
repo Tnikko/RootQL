@@ -1,0 +1,42 @@
+{
+  "calibration_bundle_sha256": "5af65189c6be71213bd61670fa935ee1421a64ff9b440d2a5774b22fbfc9c08d",
+  "contract_file": "generic_fmtstr_contract.qll",
+  "contract_signatures": {
+    "customFormatCall": "FunctionCall call, int fmtIndex",
+    "customFormatWrapperParam": "Parameter p",
+    "customSafeFormatTransform": "FunctionCall call, int srcArgIndex"
+  },
+  "csv_columns": [
+    "path",
+    "sl",
+    "sc",
+    "el",
+    "ec",
+    "kind",
+    "source_call",
+    "slot",
+    "multiplicity",
+    "function",
+    "source_sl",
+    "source_sc",
+    "source_el",
+    "source_ec"
+  ],
+  "default_priority": 9,
+  "family": "fmtstr",
+  "language": "c",
+  "pack_key": "generic-fmtstr-fmtstr_real01_ffmpeg",
+  "q0_query": "generic_fmtstr_q0.ql",
+  "qstar_query": "generic_fmtstr_qstar.ql",
+  "seed_id": "fmtstr_real01_ffmpeg",
+  "slot_priorities": {
+    "contract_fmt_call": 1,
+    "std_fmt_buffer": 2,
+    "std_fmt_printf": 3
+  },
+  "slots": [
+    "std_fmt_printf",
+    "std_fmt_buffer",
+    "contract_fmt_call"
+  ]
+}

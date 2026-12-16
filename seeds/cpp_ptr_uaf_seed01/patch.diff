@@ -1,0 +1,10 @@
+--- before_fn.cpp
++++ after_fn.cpp
+@@ -3,6 +3,7 @@
+     Entry *raw = entry.get();
+     if (evict) {
+         entry.reset();
++        return -1;
+     }
+     return raw->value;
+ }

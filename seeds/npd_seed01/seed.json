@@ -1,0 +1,6 @@
+{
+  "origin": "synthetic_smoke",
+  "family": "npd",
+  "target_function": "parse_hdr",
+  "std": "c11"
+}

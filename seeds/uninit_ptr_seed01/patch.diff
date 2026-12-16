@@ -1,0 +1,10 @@
+--- before_fn.c
++++ after_fn.c
+@@ -4,6 +4,7 @@
+         p = get_item();
+     } else {
+         log_uninit("missing");
++        return -1;
+     }
+     return p->v;
+ }

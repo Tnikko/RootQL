@@ -1,0 +1,40 @@
+{
+  "calibration_bundle_sha256": "179cf287496161c87636b509ff22656d1169fcc6ac1c3adb473b92e5cdf8c42c",
+  "contract_file": "generic_cppvecinv_contract.qll",
+  "contract_signatures": {
+    "customVecMutateCall": "FunctionCall call, int argIndex"
+  },
+  "csv_columns": [
+    "path",
+    "sl",
+    "sc",
+    "el",
+    "ec",
+    "kind",
+    "source_call",
+    "slot",
+    "multiplicity",
+    "function",
+    "source_sl",
+    "source_sc",
+    "source_el",
+    "source_ec"
+  ],
+  "default_priority": 9,
+  "family": "cpp_vec_invalid",
+  "language": "c++",
+  "pack_key": "generic-cppvecinv-cpp_vec_invalid_real01_duckdb",
+  "q0_query": "generic_cppvecinv_q0.ql",
+  "qstar_query": "generic_cppvecinv_qstar.ql",
+  "seed_id": "cpp_vec_invalid_real01_duckdb",
+  "slot_priorities": {
+    "contract_vec_mutate": 1,
+    "vec_ptr_invalidation": 2,
+    "vec_ref_invalidation": 3
+  },
+  "slots": [
+    "vec_ptr_invalidation",
+    "vec_ref_invalidation",
+    "contract_vec_mutate"
+  ]
+}

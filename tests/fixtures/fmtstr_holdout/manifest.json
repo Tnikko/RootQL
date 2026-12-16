@@ -1,0 +1,118 @@
+{
+  "cases": [
+    {
+      "case_id": "blind_fmt_printf",
+      "source_relpath": "blind_fmt_printf.c",
+      "target_function": "eval_fmt_printf",
+      "expected": "alert",
+      "target_sink_spans": [
+        {
+          "begin": [
+            5,
+            12
+          ],
+          "end": [
+            5,
+            22
+          ]
+        }
+      ],
+      "axis": "direct_printf_var"
+    },
+    {
+      "case_id": "blind_fmt_snprintf",
+      "source_relpath": "blind_fmt_snprintf.c",
+      "target_function": "eval_fmt_snprintf",
+      "expected": "alert",
+      "target_sink_spans": [
+        {
+          "begin": [
+            5,
+            26
+          ],
+          "end": [
+            5,
+            54
+          ]
+        }
+      ],
+      "axis": "direct_snprintf_var"
+    },
+    {
+      "case_id": "blind_fmt_nonexit",
+      "source_relpath": "blind_fmt_nonexit.c",
+      "target_function": "eval_fmt_nonexit",
+      "expected": "alert",
+      "target_sink_spans": [
+        {
+          "begin": [
+            5,
+            71
+          ],
+          "end": [
+            5,
+            99
+          ]
+        }
+      ],
+      "axis": "non_exiting_percent_check"
+    },
+    {
+      "case_id": "blind_fmt_guard",
+      "source_relpath": "blind_fmt_guard.c",
+      "target_function": "eval_fmt_guard",
+      "expected": "quiet",
+      "target_sink_spans": [
+        {
+          "begin": [
+            5,
+            62
+          ],
+          "end": [
+            5,
+            90
+          ]
+        }
+      ],
+      "axis": "early_return_percent_guard"
+    },
+    {
+      "case_id": "blind_fmt_literal_s",
+      "source_relpath": "blind_fmt_literal_s.c",
+      "target_function": "eval_fmt_literal_s",
+      "expected": "quiet",
+      "target_sink_spans": [
+        {
+          "begin": [
+            5,
+            26
+          ],
+          "end": [
+            5,
+            59
+          ]
+        }
+      ],
+      "axis": "const_format_literal"
+    },
+    {
+      "case_id": "blind_fmt_ternary_const",
+      "source_relpath": "blind_fmt_ternary_const.c",
+      "target_function": "eval_fmt_ternary_const",
+      "expected": "quiet",
+      "target_sink_spans": [
+        {
+          "begin": [
+            5,
+            66
+          ],
+          "end": [
+            5,
+            98
+          ]
+        }
+      ],
+      "axis": "ternary_const_literal"
+    }
+  ]
+}

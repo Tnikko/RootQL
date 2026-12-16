@@ -1,0 +1,6 @@
+{
+  "origin": "synthetic_smoke",
+  "family": "fmtstr",
+  "target_function": "format_notice",
+  "std": "c11"
+}
