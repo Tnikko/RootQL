@@ -48,7 +48,7 @@ def run_end_to_end(seed_dir, out, key_path, *, holdout_dir=None, max_usd=1.80,
                    stage_b_max_tokens=24576, min_pos_axes=None, min_neg_axes=None,
                    stage_c_max_rounds=8, stage_c_max_tokens=65536, db=None,
                    source_root=None, build_cmd=None, use_overlay=True,
-                   timeout=900, client_factory=Client):
+                   timeout=900, client_factory=Client, holdout_ledger_dir=None):
     if db is not None and source_root is not None:
         raise ValueError("require_at_most_one_scan_target")
     if db is not None and build_cmd is not None:
@@ -74,7 +74,8 @@ def run_end_to_end(seed_dir, out, key_path, *, holdout_dir=None, max_usd=1.80,
           "min_pos_axes":min_pos_axes,"min_neg_axes":min_neg_axes}),
         ("stage_c",stage_c.run,out/"stage-b"/"calibration_bundle.json","frozen",
          {"holdout_dir":holdout_dir,"max_rounds":stage_c_max_rounds,
-          "max_tokens":stage_c_max_tokens}),
+          "max_tokens":stage_c_max_tokens,
+          **({"holdout_ledger_dir":holdout_ledger_dir} if holdout_ledger_dir is not None else {})}),
     ]
     for name,runner,stage_input,expected,options in steps:
         stage_out=out/name.replace("_","-")

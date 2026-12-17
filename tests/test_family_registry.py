@@ -1,5 +1,6 @@
 """Offline regression tests for family metadata and stage dispatch."""
 import dataclasses
+import hashlib
 import io
 import json
 import tokenize
@@ -45,18 +46,27 @@ def test_old_calibration_bundle_defaults_to_npd_c11(tmp_path, monkeypatch):
     witness.mkdir(parents=True)
     observations = []
     for ident, expectation in (("p", "alert"), ("n", "quiet")):
-        (witness / (ident + ".c")).write_text("int eval(void) { return 0; }\n")
+        witness_source="int eval(void) { return 0; }\n"
+        (witness / (ident + ".c")).write_text(witness_source)
         observations.append({
             "witness_id": ident, "source_relpath": "witnesses/" + ident + ".c",
             "target_function": "eval", "target_sink_spans": [
                 {"begin": [1, 1], "end": [1, 2]}],
-            "static_expectation": expectation})
+            "static_expectation": expectation,
+            "source_sha256": hashlib.sha256(witness_source.encode()).hexdigest()})
+    winner = {"id": "H1@v1", "scope": "C NPD",
+              "clauses": [{"clause_id": "c1", "text": "rule"}]}
+    winner["sha256"] = hashlib.sha256(json.dumps(winner,sort_keys=True,
+        separators=(",",":"),ensure_ascii=False).encode("utf-8")).hexdigest()
     bundle = {
         "seed_id": "old", "status": "calibrated",
-        "hypotheses_and_predictions": {"versions": [{"id": "S0@v1"}]},
+        "hypotheses_and_predictions": {"versions": [{"id": "S0@v1"},winner],
+                                       "alive_ids": [winner["id"]]},
         "dynamic_observations": observations,
         "static_proofs_and_split": {
-            "s_star": {"contract_roles": ["customNullableReturn"]},
+            "s_star": {"contract_roles": ["customNullableReturn"],
+                       "winner_id": winner["id"], "winner_sha256": winner["sha256"],
+                       "scope": winner["scope"], "clauses": winner["clauses"]},
             "stage_c_split": {"w_pos_ids": ["p"], "w_neg_ids": ["n"],
                               "undetermined_ids": []}}}
     path = root / "calibration_bundle.json"
@@ -227,6 +237,99 @@ def test_revision_prompt_uses_registered_family_scope(monkeypatch):
             return {"hypothesis": {"scope": "Synthetic Memory",
                                    "clauses": [{"clause_id": "s", "text": "s"}],
                                    "predictions": []}}
-    revise(Client(), [], [], 256, family="dummy_mem")
+    revise(Client(), [], [], 256, sources_by_id={}, family="dummy_mem")
     assert "Synthetic Memory" in prompts[0]
     assert "C NPD" not in prompts[0]
+
+
+def test_crash_kind_matches_family_all_11_families():
+    from varyroot_v2.core.families import FAMILIES, crash_kind_matches_family
+    valid = {
+        "npd": "ubsan: member access within null pointer",
+        "uaf_df": "asan:heap-use-after-free",
+        "oob": "asan:heap-buffer-overflow",
+        "uninit_ptr": "asan:unknown-crash",
+        "fmtstr": "asan:stack-buffer-overflow",
+        "dbz": "ubsan:division by zero",
+        "alloc_ovf": "ubsan:unsigned integer overflow",
+        "cpp_uam": "ubsan: member call on null pointer",
+        "cpp_ptr_uaf": "asan:heap-use-after-free",
+        "cpp_dangling_view": "asan:stack-use-after-scope",
+        "cpp_vec_invalid": "asan:heap-use-after-free",
+    }
+    assert set(valid) == set(FAMILIES)
+    assert all(FAMILIES[family].crash_kind_patterns for family in valid)
+    for family, kind in valid.items():
+        assert crash_kind_matches_family(family, kind), (family, kind)
+        assert crash_kind_matches_family(family, kind.upper()), (family, kind)
+        assert not crash_kind_matches_family(family, None)
+        assert not crash_kind_matches_family(family, "")
+    for family, kind in (
+        ("dbz", "asan:SEGV"),
+        ("alloc_ovf", "ubsan:division by zero"),
+        ("cpp_ptr_uaf", "asan:SEGV"),
+        ("uaf_df", "ubsan:division by zero"),
+        ("oob", "asan:heap-use-after-free"),
+        ("npd", "asan:heap-use-after-free"),
+        ("fmtstr", "ubsan:division by zero"),
+    ):
+        assert not crash_kind_matches_family(family, kind), (family, kind)
+    with pytest.raises(ValueError, match="unsupported_family:unknown"):
+        crash_kind_matches_family("unknown", "asan:SEGV")
+
+
+def test_witness_prompt_guidance_has_no_verbatim_code_template_overlap_with_holdout():
+    import re
+    from pathlib import Path
+    from varyroot_v2.core.families import FAMILIES
+
+    templates = (
+        r"\{[^}]*;[^}]*\}",
+        r"\bif\s*\([^)]*\)\s*(?:\{|return\b|goto\b)",
+        r"\b(?:for|while)\s*\(",
+        r"=\s*\{[^}]*\}",
+        r"\b(?:struct|static|extern)\s+[A-Za-z_]\w*\s*(?:\*\s*)?[A-Za-z_]\w*\s*[=;,]",
+        r"\b(?:static|extern)\s+(?:const\s+)?(?:struct\s+\w+|void|int|char|size_t|uint\d+_t)\s*\*?\s*[A-Za-z_]\w*\s*\(",
+    )
+    fixtures = Path(__file__).parent / "fixtures"
+    assert len(FAMILIES) == 11
+    for family, profile in FAMILIES.items():
+        guidance = profile.witness_prompt_guidance
+        assert len(guidance) >= 200, family
+        for axis in profile.pos_axis_catalog | profile.neg_axis_catalog:
+            assert axis in guidance, (family, axis)
+        for pattern in templates:
+            assert re.search(pattern, guidance) is None, (family, pattern)
+        normalized_guidance = re.sub(r"\s+", "", guidance)
+        holdout_dir = fixtures / f"{family}_holdout"
+        for path in sorted(holdout_dir.rglob("*")):
+            if path.suffix not in {".c", ".cpp"}:
+                continue
+            for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+                stripped = line.strip()
+                if (not stripped or stripped.startswith(("//", "/*", "#include"))
+                        or re.fullmatch(r"(?:return\s+0\s*;|[{}])", stripped)):
+                    continue
+                normalized_line = re.sub(r"\s+", "", line)
+                if len(normalized_line) >= 16:
+                    assert stripped not in guidance, (family, path.name)
+                    assert normalized_line not in normalized_guidance, (family, path.name)
+
+
+def test_family_extra_probe_specs_coordinates_and_hooks_valid():
+    from varyroot_v2.core.families import FAMILIES
+    assert len(FAMILIES)==11
+    for family,profile in FAMILIES.items():
+        probes=([profile.probe_spec] if profile.probe_spec is not None else [])+list(profile.extra_probe_specs)
+        for probe in probes:
+            lines=probe["source"].splitlines()
+            assert 1<=probe["sink_line"]<=len(lines),family
+            assert probe["sink_text"] in lines[probe["sink_line"]-1],family
+            base=set(probe.get("base_overlay_hooks",{}))
+            assert probe["overlay_hook"] in profile.contract_hooks,family
+            assert base<=set(profile.contract_hooks),family
+            assert probe["overlay_hook"] not in base,family
+            assert probe.get("probe_mode","add") in {"add","suppress"},family
+    assert {name:len(FAMILIES[name].extra_probe_specs) for name in
+            ("uaf_df","uninit_ptr","alloc_ovf")}=={
+            "uaf_df":1,"uninit_ptr":1,"alloc_ovf":1}

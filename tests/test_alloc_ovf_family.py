@@ -195,9 +195,10 @@ def test_negated_builtin_early_return_rejected(tmp_path):
 def test_prediction_ids_diagnostic_and_positive_guidance(tmp_path,ids):
     from varyroot_v2.stage_b.witness_gen import generate_and_preregister
     guidance=FAMILIES["alloc_ovf"].witness_prompt_guidance
-    assert ("positive_bound_branch: use if (count <= SIZE_MAX / 16) "
-            "{ void *p = malloc(count * 16);") in guidance
-    assert "free(p); return 0; } return -1;" in guidance
+    assert "positive_bound_branch" in guidance
+    assert "positive upper-bound condition" in guidance
+    assert "allocation and cleanup inside that branch" in guidance
+    assert "out-of-range path a direct exit" in guidance
     source=("#include <stddef.h>\n#include <stdlib.h>\n"
             "int case_a(size_t n) {\n"
             "  void *p = malloc(n * 16);\n"
@@ -208,26 +209,38 @@ def test_prediction_ids_diagnostic_and_positive_guidance(tmp_path,ids):
             "int main(void) {\n"
             "  return case_a(4); /* VR_RET=0 */\n"
             "}\n")
-    versions=[{"id":ident,"scope":"C Alloc-Ovf",
-               "clauses":[{"clause_id":"c1","text":"sample"}]}
-              for ident in ("H1@v1","H2@v1")]
+    versions=[{"id":ident,"sha256":"sha"+str(i),"scope":"C Alloc-Ovf",
+               "clauses":[{"clause_id":"c"+str(i),"text":"sample"}]}
+              for i,ident in enumerate(("H1@v1","H2@v1"),1)]
     witness={"id":"a","scenario_tag":"prediction_ids","source":source,
              "execution":{"mode":"argv","target_op":"case_a","oracle":"ubsan_asan",
                           "trigger_args":["4"],"benign_args":[["2"]]},
              "predictions":[{"hypothesis_id":ident} for ident in ids],
              "model_hints":{}}
     class Client:
+        def __init__(self):
+            self.blind_calls=0
         def ask(self,messages,*,max_tokens):
-            return {"witnesses":[witness,{**witness,"id":"b",
-                                        "scenario_tag":"prediction_ids_b",
-                                        "source":source.replace("case_a","case_b")}]}
+            prompt=messages[0]["content"]
+            if "witnesses:" in prompt:
+                return {"witnesses":[witness,{**witness,"id":"b",
+                                            "scenario_tag":"prediction_ids_b",
+                                            "source":source.replace("case_a","case_b"),
+                                            "execution":{**witness["execution"],"target_op":"case_b"}}]}
+            self.blind_calls+=1
+            return {"cited_clause_id":"c1" if '"clause_id": "c1"' in prompt else "c2",
+                    "verdict":"safe" if '"clause_id": "c1"' in prompt else "vulnerable"}
     seed={"family":"alloc_ovf","assumptions":[],
           "harness_before":"","harness_after":""}
-    with pytest.raises(ValueError) as error:
-        generate_and_preregister(Client(),1,tmp_path,versions,
-                                 {"H1@v1","H2@v1"},seed,set(),set(),1024)
-    assert "incomplete_predictions:expected=" in str(error.value)
-    assert ":got=" in str(error.value)
+    client=Client()
+    prereg=generate_and_preregister(client,1,tmp_path,versions,
+                                    {"H1@v1","H2@v1"},seed,set(),set(),1024)
+    assert client.blind_calls==4
+    assert {p["hypothesis_id"] for p in prereg["witnesses"][0]["predictions"]}=={"H1@v1","H2@v1"}
+    assert {p["verdict"] for p in prereg["witnesses"][0]["predictions"]}=={"safe","vulnerable"}
+    assert all(p["hypothesis_sha256"] in {"sha1","sha2"}
+               for w in prereg["witnesses"] for p in w["predictions"])
+
 
 
 @pytest.mark.parametrize("body",[

@@ -85,38 +85,79 @@ def load_intake(calibration_bundle, work_root):
     path=Path(calibration_bundle).resolve(strict=True)
     raw=path.read_bytes()
     bundle=validate_calibration_bundle(json.loads(raw))
+    split=bundle["static_proofs_and_split"]["stage_c_split"]
+    pos,neg,undetermined=(split["w_pos_ids"],split["w_neg_ids"],split["undetermined_ids"])
+    s_star=bundle["static_proofs_and_split"].get("s_star")
+    if (bundle["status"]!="calibrated" or not isinstance(s_star,dict)
+        or not s_star or not pos or not neg):
+        raise ValueError("invalid_calibrated_input")
+    versions=bundle["hypotheses_and_predictions"].get("versions")
+    if (not isinstance(versions,list)
+        or sum(isinstance(v,dict) and v.get("id")=="S0@v1" for v in versions)!=1):
+        raise ValueError("missing_s0")
+    s0=next(v for v in versions if isinstance(v,dict) and v.get("id")=="S0@v1")
+    by_id={}
+    for observation in bundle["dynamic_observations"]:
+        ident=observation.get("witness_id") if isinstance(observation,dict) else None
+        if not isinstance(ident,str) or not ident or ident in by_id:
+            raise ValueError("duplicate_witness_id")
+        by_id[ident]=observation
+    all_split=pos+neg+undetermined
+    if len(all_split)!=len(set(all_split)) or set(all_split)!=set(by_id):
+        raise ValueError("split_observation_set_mismatch")
+    if (any(by_id[ident].get("static_expectation")!="alert" for ident in pos)
+        or any(by_id[ident].get("static_expectation")!="quiet" for ident in neg)
+        or any(by_id[ident].get("static_expectation")!="undetermined" for ident in undetermined)):
+        raise ValueError("split_expectation_mismatch")
+    alive_ids=bundle["hypotheses_and_predictions"].get("alive_ids")
+    if (not isinstance(alive_ids,list) or len(alive_ids)!=1
+        or not isinstance(alive_ids[0],str) or not alive_ids[0]
+        or alive_ids[0]=="S0@v1" or s_star.get("winner_id")!=alive_ids[0]):
+        raise ValueError("s_star_winner_mismatch")
+    winners=[v for v in versions if isinstance(v,dict) and v.get("id")==alive_ids[0]]
+    if len(winners)!=1:
+        raise ValueError("s_star_winner_mismatch")
+    winner=winners[0]
+    winner_sha=winner.get("sha256")
+    star_sha=s_star.get("winner_sha256")
+    if (not isinstance(winner_sha,str) or not re.fullmatch(r"[0-9a-f]{64}",winner_sha)
+        or not isinstance(star_sha,str) or not re.fullmatch(r"[0-9a-f]{64}",star_sha)
+        or winner_sha!=star_sha):
+        raise ValueError("s_star_winner_mismatch")
+    payload={k:v for k,v in winner.items() if k not in {"sha256","replay_results"}}
+    actual_winner_sha=hashlib.sha256(json.dumps(payload,sort_keys=True,separators=(",",":"),
+                                    ensure_ascii=False).encode("utf-8")).hexdigest()
+    if (actual_winner_sha!=winner_sha
+        or not isinstance(winner.get("scope"),str) or not winner["scope"].strip()
+        or s_star.get("scope")!=winner["scope"]
+        or not isinstance(winner.get("clauses"),list) or not winner["clauses"]
+        or s_star.get("clauses")!=winner["clauses"]):
+        raise ValueError("s_star_winner_mismatch")
     family=bundle.get("family","npd")
     profile=get_family(family)
     language=bundle.get("language",profile.language)
     std=bundle.get("std",profile.std)
     ext=source_ext(language)
-    split=bundle["static_proofs_and_split"]["stage_c_split"]
-    pos,neg=split["w_pos_ids"],split["w_neg_ids"]
-    if (bundle["status"]!="calibrated" or not bundle["static_proofs_and_split"].get("s_star")
-        or not pos or not neg or len(pos+neg)!=len(set(pos+neg))):
-        raise ValueError("invalid_calibrated_input")
-    s0=[v for v in bundle["hypotheses_and_predictions"].get("versions",[]) if v.get("id")=="S0@v1"]
-    if len(s0)!=1:
-        raise ValueError("missing_s0")
-    by_id={}
-    for observation in bundle["dynamic_observations"]:
-        ident=observation.get("witness_id")
-        if not isinstance(ident,str) or not ident or ident in by_id:
-            raise ValueError("duplicate_witness_id")
-        by_id[ident]=observation
     sources={}
+    witness_sha256s={}
     witness_relpath={}
     for ident in pos+neg:
-        observation=by_id.get(ident)
-        if observation is None:
-            raise ValueError("missing_witness_id:"+ident)
+        observation=by_id[ident]
         if not re.fullmatch(r"[a-z0-9_]+",ident):
             raise ValueError("invalid_witness_id")
         source_path=_source(path.parent,observation.get("source_relpath"))
         if not isinstance(observation.get("target_function"),str) or not observation["target_function"]:
             raise ValueError("missing_target_function")
         _spans(observation.get("target_sink_spans"))
-        sources[ident]=source_path.read_text()
+        expected_sha=observation.get("source_sha256")
+        if not isinstance(expected_sha,str) or not re.fullmatch(r"[0-9a-f]{64}",expected_sha):
+            raise ValueError("missing_witness_source_sha256")
+        raw_witness=source_path.read_bytes()
+        actual_sha=hashlib.sha256(raw_witness).hexdigest()
+        if actual_sha!=expected_sha:
+            raise ValueError("witness_source_hash_mismatch")
+        sources[ident]=raw_witness.decode("utf-8")
+        witness_sha256s[ident]=actual_sha
         witness_relpath[ident]=ident+ext
     work=Path(work_root)
     src_dir=work/"db_train_src"
@@ -134,8 +175,9 @@ def load_intake(calibration_bundle, work_root):
         forbidden.update(name for name in re.findall(r"\b([A-Za-z_]\w*)\s*\(",source)
                          if len(name) >= 3 and name not in _STANDARD|_C_KEYWORDS)
     return {"bundle":bundle,"family":family,"language":language,"std":std,
-            "s0":s0[0],"s_star":bundle["static_proofs_and_split"]["s_star"],
+            "s0":s0,"s_star":bundle["static_proofs_and_split"]["s_star"],
             "by_id":by_id,"w_pos_ids":pos,"w_neg_ids":neg,"sources":sources,
+            "witness_sha256s":witness_sha256s,
             "witness_relpath":witness_relpath,"db_train":db,
             "forbidden_literals":forbidden,
             "calibration_bundle_sha256":hashlib.sha256(raw).hexdigest()}

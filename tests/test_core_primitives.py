@@ -65,3 +65,50 @@ def test_shared_toolchain_metadata_and_ast(tmp_path):
     coverage=toolchain_metadata(path,coverage=True)
     assert all(flag in coverage["flags"] for flag in COVERAGE_FLAGS)
     assert any(n.get("name")=="tool" for n in dump_ast_json(path).get("inner",[]))
+
+
+def test_llm_client_retries_transient_transport_and_does_not_retry_http_401(tmp_path,monkeypatch):
+    import io
+    import http.client
+    from urllib.error import HTTPError, URLError
+    from varyroot_v2.core import llm
+    monkeypatch.setattr(llm,'_RETRY_DELAYS',(0.0,0.0),raising=False)
+    monkeypatch.setattr(llm,'private_key',lambda path:'sk-test')
+    payload=json.dumps({'choices':[{'finish_reason':'stop','message':{'content':'{"ok":true}'}}],
+        'usage':{'prompt_tokens':1,'completion_tokens':1}}).encode()
+    for case,(errors,expected) in enumerate((([URLError('offline'),URLError('offline')],3),
+                            ([HTTPError('x',503,'busy',None,None)],2),
+                            ([http.client.RemoteDisconnected('closed')],2))):
+        attempts=[]
+        def fake_open(req,timeout):
+            attempts.append(1)
+            if len(attempts)<=len(errors): raise errors[len(attempts)-1]
+            return io.BytesIO(payload)
+        monkeypatch.setattr(llm,'urlopen',fake_open)
+        client=Client(tmp_path/'unused',1.0,tmp_path/f'ledger_{case}.json')
+        assert client.ask([{'role':'user','content':'Return JSON.'}],max_tokens=16)=={'ok':True}
+        assert len(attempts)==expected and client.calls==1
+    attempts=[]
+    def unauthorized(req,timeout):
+        attempts.append(1); raise HTTPError('x',401,'unauthorized',None,None)
+    monkeypatch.setattr(llm,'urlopen',unauthorized)
+    client=Client(tmp_path/'unused',1.0,tmp_path/'unauthorized.json')
+    with pytest.raises(RuntimeError,match='^llm_transport_HTTPError$'):
+        client.ask([{'role':'user','content':'Return JSON.'}],max_tokens=16)
+    assert len(attempts)==1 and client.calls==0 and client.spent==0
+
+
+def test_wave1b_llm_post_response_budget_overrun_is_persisted(tmp_path,monkeypatch):
+    import io
+    from varyroot_v2.core import llm
+    monkeypatch.setattr(llm,'private_key',lambda path:'sk-test')
+    payload=json.dumps({'choices':[{'finish_reason':'stop','message':{'content':'{"ok":true}'}}],
+        'usage':{'prompt_tokens':1,'completion_tokens':1000000}}).encode()
+    monkeypatch.setattr(llm,'urlopen',lambda req,timeout:io.BytesIO(payload))
+    client=Client(tmp_path/'unused',.001,tmp_path/'ledger.json')
+    cost=llm.estimate_usd({'hit':0,'miss':1,'output':1000000})
+    with pytest.raises(BudgetCapReached,match='budget_cap_reached'):
+        client.ask([{'role':'user','content':'Return JSON.'}],max_tokens=16)
+    assert client.calls==1 and client.spent==pytest.approx(cost)
+    ledger=json.loads((tmp_path/'ledger.json').read_text())
+    assert len(ledger)==1 and ledger[0]['usd']==pytest.approx(cost)

@@ -28,37 +28,55 @@ def _single_name(value):
             and Path(value).name==value and "\\" not in value)
 
 
-def freeze_pack(out_pack_dir, context, scaffold, q0_lib, qstar_lib, *, pack_key):
+def freeze_pack(out_pack_dir, context, scaffold, q0_lib, qstar_lib, *, pack_key,
+                pack_mode=None, ablation_mode=None):
     if not _single_name(pack_key):
         raise ValueError("invalid_pack_key")
-    path=Path(out_pack_dir)
+    tracks = (q0_lib is not None, qstar_lib is not None)
+    inferred = {(True, True): "paired", (True, False): "q0_only",
+                (False, True): "qstar_only"}.get(tracks)
+    if pack_mode is None:
+        if inferred is None:
+            raise ValueError("empty_pack_tracks")
+        pack_mode = inferred
+    elif pack_mode != inferred:
+        raise ValueError("invalid_pack_mode")
+    path = Path(out_pack_dir)
     path.mkdir(parents=True)
-    stem=scaffold["stem"]
-    names=["qlpack.yml",f"generic_{stem}_contract.qll",
-           f"generic_{stem}_q0.ql",f"generic_{stem}_qstar.ql"]
+    stem = scaffold["stem"]
+    names = ["qlpack.yml", f"generic_{stem}_contract.qll"]
+    if q0_lib is not None:
+        names.append(f"generic_{stem}_q0.ql")
+    if qstar_lib is not None:
+        names.append(f"generic_{stem}_qstar.ql")
     for name in names:
-        shutil.copy2(scaffold["root"]/name,path/name)
-    (path/f"generic_{stem}_q0_lib.qll").write_text(q0_lib)
-    (path/f"generic_{stem}_qstar_lib.qll").write_text(qstar_lib)
-    signatures={role:HOOK_SIGNATURES[role] for role in scaffold["contract_roles"]}
-    meta={"pack_key":pack_key,"family":scaffold.get("family","npd"),
-          "language":scaffold.get("language","c"),
-          "seed_id":context["bundle"]["seed_id"],
-          "calibration_bundle_sha256":context["calibration_bundle_sha256"],
-          "q0_query":f"generic_{stem}_q0.ql",
-          "qstar_query":f"generic_{stem}_qstar.ql",
-          "contract_file":f"generic_{stem}_contract.qll",
-          "contract_signatures":signatures,
-          "slots":list(scaffold.get("declared_slots",DECLARED_SLOTS)),
-          "slot_priorities":scaffold.get("slot_priorities",SLOT_PRIORITIES),
-          "default_priority":scaffold.get("default_priority",DEFAULT_PRIORITY),
-          "csv_columns":list(codeql.CSV_COLUMNS)}
-    (path/"pack.json").write_text(json.dumps(meta,sort_keys=True,indent=2)+"\n")
-    files=sorted(p.name for p in path.iterdir())
-    sums=path/"SHA256SUMS"
-    sums.write_text("".join(_sha(path/name)+"  "+name+"\n" for name in files))
+        shutil.copy2(scaffold["root"] / name, path / name)
+    if q0_lib is not None:
+        (path / f"generic_{stem}_q0_lib.qll").write_text(q0_lib)
+    if qstar_lib is not None:
+        (path / f"generic_{stem}_qstar_lib.qll").write_text(qstar_lib)
+    signatures = {role: HOOK_SIGNATURES[role] for role in scaffold["contract_roles"]}
+    meta = {"pack_key": pack_key, "family": scaffold.get("family", "npd"),
+            "language": scaffold.get("language", "c"),
+            "seed_id": context["bundle"]["seed_id"],
+            "calibration_bundle_sha256": context["calibration_bundle_sha256"],
+            "pack_mode": pack_mode,
+            "q0_query": f"generic_{stem}_q0.ql" if q0_lib is not None else None,
+            "qstar_query": f"generic_{stem}_qstar.ql" if qstar_lib is not None else None,
+            "contract_file": f"generic_{stem}_contract.qll",
+            "contract_signatures": signatures,
+            "slots": list(scaffold.get("declared_slots", DECLARED_SLOTS)),
+            "slot_priorities": scaffold.get("slot_priorities", SLOT_PRIORITIES),
+            "default_priority": scaffold.get("default_priority", DEFAULT_PRIORITY),
+            "csv_columns": list(codeql.CSV_COLUMNS)}
+    if ablation_mode is not None:
+        meta["ablation_mode"] = ablation_mode
+    (path / "pack.json").write_text(json.dumps(meta, sort_keys=True, indent=2) + "\n")
+    files = sorted(p.name for p in path.iterdir())
+    sums = path / "SHA256SUMS"
+    sums.write_text("".join(_sha(path / name) + "  " + name + "\n" for name in files))
     verify_pack_dir(path)
-    return {"path":path.resolve(),"sha256sums_hash":_sha(sums)}
+    return {"path": path.resolve(), "sha256sums_hash": _sha(sums)}
 
 
 def verify_holdout_dir(holdout_dir):
@@ -133,47 +151,76 @@ def _score(rows,cases,*,ext=".c"):
     return totals
 
 
-def evaluate_holdout_once(pack_dir, holdout_dir, pre_synth_holdout_sha256, out_path):
-    out_path=Path(out_path)
+def evaluate_holdout_once(pack_dir, holdout_dir, pre_synth_holdout_sha256, out_path,
+                          *, ledger_dir=None):
+    out_path = Path(out_path)
+    if ledger_dir is None:
+        ledger_dir = os.environ.get("ROOTQL_HOLDOUT_LEDGER_DIR")
+    ledger_dir = Path(ledger_dir) if ledger_dir else None
+    if ledger_dir is not None and (ledger_dir.is_symlink() or
+                                   ledger_dir.exists() and not ledger_dir.is_dir()):
+        raise ValueError("unsafe_ledger_dir")
     if out_path.exists():
         raise HoldoutAlreadyEvaluatedError("holdout_already_evaluated")
-    post,manifest=verify_holdout_dir(holdout_dir)
-    if post!=pre_synth_holdout_sha256:
+    post, manifest = verify_holdout_dir(holdout_dir)
+    if post != pre_synth_holdout_sha256:
         raise ValueError("holdout_changed_after_synthesis")
-    pack=verify_pack_dir(pack_dir)
-    family=pack.get("family","npd")
-    profile=get_family(family)
-    language=pack.get("language","c")
-    std=profile.std
-    ext=source_ext(language)
+    pack = verify_pack_dir(pack_dir)
+    pack_mode = pack.get("pack_mode", "paired")
+    labels = {"paired": ("q0", "qstar"), "q0_only": ("q0",),
+              "qstar_only": ("qstar",)}[pack_mode]
+    ledger_path = None
+    if ledger_dir is not None:
+        ledger_dir.mkdir(parents=True, exist_ok=True)
+        ledger_path = ledger_dir / f"{pre_synth_holdout_sha256}.lock"
+        try:
+            fd = os.open(ledger_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        except FileExistsError as exc:
+            raise HoldoutAlreadyEvaluatedError("holdout_already_evaluated_in_ledger") from exc
+        with os.fdopen(fd, "w") as stream:
+            stream.write(json.dumps({"status": "claimed", "holdout_sha256":
+                                     pre_synth_holdout_sha256}) + "\n")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    except FileExistsError as exc:
+        if ledger_path is not None:
+            ledger_path.unlink()
+        raise HoldoutAlreadyEvaluatedError("holdout_already_evaluated") from exc
+    with os.fdopen(fd, "w") as stream:
+        stream.write(json.dumps({"status": "claimed", "holdout_sha256":
+                                 pre_synth_holdout_sha256}) + "\n")
+
+    family = pack.get("family", "npd")
+    profile = get_family(family)
+    language = pack.get("language", "c")
+    std = profile.std
+    ext = source_ext(language)
     TMP_ROOT.mkdir(exist_ok=True)
     with TemporaryDirectory(dir=TMP_ROOT) as temp:
-        work=Path(temp)
-        src_dir=work/"holdout_src"
+        work = Path(temp)
+        src_dir = work / "holdout_src"
         src_dir.mkdir()
-        cases=manifest["cases"]
-        sources={case["case_id"]:(Path(holdout_dir)/case["source_relpath"]).read_text()
-                 for case in cases}
-        localized=(localize_colliding_functions(sources,
-            {case["case_id"]:case["target_sink_spans"] for case in cases})
-            if language=="c" else sources)
+        cases = manifest["cases"]
+        sources = {case["case_id"]: (Path(holdout_dir) / case["source_relpath"]).read_text()
+                   for case in cases}
+        localized = (localize_colliding_functions(sources,
+            {case["case_id"]: case["target_sink_spans"] for case in cases})
+            if language == "c" else sources)
         for case in cases:
-            (src_dir/(case["case_id"]+ext)).write_text(localized[case["case_id"]])
-        db=codeql.create_database(src_dir,[c["case_id"]+ext for c in cases],
-                                  work/"db_holdout",language=language,std=std)
-        rows={}
-        for label,key in (("q0","q0_query"),("qstar","qstar_query")):
-            cell=work/label
+            (src_dir / (case["case_id"] + ext)).write_text(localized[case["case_id"]])
+        db = codeql.create_database(src_dir, [c["case_id"] + ext for c in cases],
+                                    work / "db_holdout", language=language, std=std)
+        scores = {}
+        for label in labels:
+            cell = work / label
             cell.mkdir()
-            kw={"timeout":120} if language=="c++" else {}
-            rows[label]=_holdout_query(pack["path"],pack[key],db,cell,**kw)
-        scores={label:_score(rows[label],cases,ext=ext) for label in ("q0","qstar")}
-    result={"pre_synth_holdout_sha256":pre_synth_holdout_sha256,
-            "post_freeze_holdout_sha256":post,"holdout_locked_before_synth":True,
-            "pack_sha256sums_hash":_sha(pack["path"]/"SHA256SUMS"),
-            "evaluated_once":True,**scores}
-    out_path.parent.mkdir(parents=True,exist_ok=True)
-    fd=os.open(out_path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o644)
-    with os.fdopen(fd,"w") as stream:
-        stream.write(json.dumps(result,sort_keys=True,indent=2)+"\n")
+            kw = {"timeout": 120} if language == "c++" else {}
+            rows = _holdout_query(pack["path"], pack[label + "_query"], db, cell, **kw)
+            scores[label] = _score(rows, cases, ext=ext)
+    result = {"pre_synth_holdout_sha256": pre_synth_holdout_sha256,
+              "post_freeze_holdout_sha256": post, "holdout_locked_before_synth": True,
+              "pack_sha256sums_hash": _sha(pack["path"] / "SHA256SUMS"),
+              "evaluated_once": True, "pack_mode": pack_mode, **scores}
+    out_path.write_text(json.dumps(result, sort_keys=True, indent=2) + "\n")
     return result

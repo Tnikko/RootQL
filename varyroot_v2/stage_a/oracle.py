@@ -46,6 +46,11 @@ def observe(seed, pair):
             raise ValueError("crash_outside_target")
         mapped = seed["mapping"].get(sl-pair["source_offset"]) if sl else None
         after_fault_line = mapped+pair["source_offset"] if mapped else None
+        for args in response["benign_args"]:
+            benign = run_isolated(paths["before"][1], [str(x) for x in args])
+            if (benign.returncode != 0 or "runtime error:" in benign.stderr
+                or "AddressSanitizer" in benign.stderr or "VR_RET=" not in benign.stdout):
+                raise ValueError("before_benign_not_clean")
         fixed = run_isolated(paths["after"][1], trigger)
         if fixed.returncode or "runtime error:" in fixed.stderr or "AddressSanitizer" in fixed.stderr:
             raise ValueError("after_trigger_not_clean")

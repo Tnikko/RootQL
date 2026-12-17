@@ -15,6 +15,12 @@ def _normalized_clauses(item):
 def _freeze(item, version=1, parent_id=None):
     record={"id":item["id"]+"@v"+str(version),"version":version,"parent_id":parent_id,
             "scope":item["scope"],"clauses":item["clauses"]}
+    scenario=item.get("distinguishing_scenario")
+    if isinstance(scenario,str) and scenario.strip():
+        record["distinguishing_scenario"]=scenario.strip()
+    prediction=item.get("prediction")
+    if isinstance(prediction,str) and prediction in {"vulnerable","safe"}:
+        record["initial_prediction"]=prediction
     record["sha256"]=_digest(record)
     return record
 

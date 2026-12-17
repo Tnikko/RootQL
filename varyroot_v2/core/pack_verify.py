@@ -28,6 +28,30 @@ def verify_pack_dir(pack_dir):
     if not meta_path.is_file():
         raise ValueError("missing_pack_meta")
     meta=validate_pack_meta(json.loads(meta_path.read_text()))
+    def query_name(value):
+        return (isinstance(value, str) and value.endswith(".ql")
+                and value not in {".ql", "..ql", "api.txt"}
+                and Path(value).name == value and "\\" not in value)
+
+    if "pack_mode" in meta:
+        mode = meta["pack_mode"]
+        tracks = {"paired": ("q0", "qstar"), "q0_only": ("q0",),
+                  "qstar_only": ("qstar",)}
+        if mode not in tracks:
+            raise ValueError("invalid_pack_mode")
+        for track in ("q0", "qstar"):
+            query = meta.get(track + "_query")
+            if track in tracks[mode]:
+                if (not query_name(query) or not (path / query).is_file()
+                    or not (path / (query[:-3] + "_lib.qll")).is_file()):
+                    raise ValueError("missing_pack_query")
+            elif query is not None:
+                raise ValueError("invalid_pack_mode")
+    else:
+        for track in ("q0", "qstar"):
+            query = meta.get(track + "_query")
+            if query is not None and (not query_name(query) or not (path / query).is_file()):
+                raise ValueError("missing_pack_query")
     contract=meta["contract_file"]
     if (not isinstance(contract,str) or Path(contract).name!=contract
         or contract in {"",".","..","api.txt"} or "\\" in contract

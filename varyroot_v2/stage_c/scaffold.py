@@ -288,11 +288,16 @@ def render_scaffold(out, s_star, *, family="npd", stem=None):
             "Avoid bindingset[ with pragma[noinline] and free variables introduced by not. "
             "Return complete QLL text."
         )
+    role_set=set(roles)
+    probes=([profile.probe_spec] if profile.probe_spec is not None else [])+list(profile.extra_probe_specs)
+    probe_specs=tuple(probe for probe in probes
+                      if probe["overlay_hook"] in role_set
+                      and set(probe.get("base_overlay_hooks",{}))<=role_set)
     return {"root":out,"stem":stem,"family":family,"language":profile.language,
             "std":profile.std,"contract_roles":roles,"contract_file":contract,
             "declared_slots":profile.declared_slots,"contract_slots":profile.contract_slots,
             "slot_priorities":profile.slot_priorities,"default_priority":profile.default_priority,
             "primary_contract_hook":profile.primary_contract_hook,
-            "probe_spec":profile.probe_spec,"entries":entries,
+            "probe_spec":profile.probe_spec,"probe_specs":probe_specs,"entries":entries,
             "spec_card":card + (" " + profile.codeql_card_addon if profile.codeql_card_addon else ""),
             "synth_guidance":profile.synth_guidance}

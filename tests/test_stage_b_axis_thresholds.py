@@ -43,14 +43,14 @@ def test_witness_prompt_prioritizes_missing_new_axes():
     class Client:
         def ask(self,messages,*,max_tokens):
             prompt=messages[0]["content"]
-            for value in ("missing_for_w_pos","missing_for_w_neg","nonnull_lib_sink",
-                          "early_goto_guard","positive_branch_guard","defensive_param_getter",
-                          "memcpy(&out, p, sizeof(out))","goto done","unwrap_hdr"):
+            for value in ("missing_for_w_pos", "missing_for_w_neg", "nonnull_lib_sink",
+                          "early_goto_guard", "positive_branch_guard", "defensive_param_getter",
+                          "library operation requiring a nonnull pointer",
+                          "jumps to a label after the sink",
+                          "confines the sink to the nonnull branch",
+                          "same-file helper with its own defensive guard"):
                 assert value in prompt
             assert "prioritize" in prompt.lower()
-            assert "For W- use only one top-level if" not in prompt
-            assert "NULL trigger skips it" in prompt
-            assert "helper has its own braced defensive if" in prompt
             raise Stop
     version={"id":"H1","scope":"C NPD","clauses":[{"clause_id":"C1","text":"x"}]}
     seed={"assumptions":[],"harness_before":"","harness_after":""}
@@ -63,3 +63,23 @@ def test_witness_prompt_prioritizes_missing_new_axes():
         pass
     else:
         assert False,"client must stop before output"
+
+
+def test_axis_ready_and_converged_ignore_axes_outside_family_catalog():
+    from varyroot_v2.core.families import get_family
+    profile = get_family("dbz")
+    observations = [
+        {"static_expectation": side, "mechanical_axis": axis,
+         "scenario_tag": f"{side}_{index}", "counts_for_axis_gate": True}
+        for side, axes in (
+            ("alert", ("invented_axis", "direct_unguarded")),
+            ("quiet", ("early_return_guard", "invented_axis")))
+        for index, axis in enumerate(axes)]
+    assert not converged({"H"}, observations, True, family="dbz")
+    for side, axes in (("alert", sorted(profile.pos_axis_catalog)[:2]),
+                       ("quiet", sorted(profile.neg_axis_catalog)[:2])):
+        observations.extend({"static_expectation": side, "mechanical_axis": axis,
+                             "scenario_tag": f"real_{side}_{index}",
+                             "counts_for_axis_gate": True}
+                            for index, axis in enumerate(axes))
+    assert converged({"H"}, observations, True, family="dbz")

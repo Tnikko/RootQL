@@ -1,7 +1,10 @@
 """Budgeted JSON-only DeepSeek client; no secret is persisted."""
+import http.client
 import json
 import re
 import stat
+import time
+from urllib.error import HTTPError, URLError
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -9,6 +12,8 @@ from .config import PROJECT_ROOT
 
 ENDPOINT = "https://api.deepseek.com/chat/completions"
 RATES = {"hit": .006, "miss": .3, "output": 1.2}
+_RETRY_DELAYS = (1.0, 3.0)
+_TRANSIENT_HTTP_CODES = frozenset({429, 500, 502, 503, 504})
 _REDACT = re.compile(r"https?://[^\s\"'<>]+|\bCVE-\d{4}-\d{4,}\b|\bGHSA-[a-z0-9-]+\b", re.I)
 
 class BudgetCapReached(RuntimeError):
@@ -72,23 +77,35 @@ class Client:
             raise BudgetCapReached("budget_cap_reached")
         req = Request(ENDPOINT, wire, {"Content-Type":"application/json",
                       "Authorization":"Bearer "+private_key(self.key_path)})
-        try:
-            with urlopen(req, timeout=420) as response:
-                payload = json.load(response)
-        except Exception as exc:
-            # Never include headers or response bodies in error logs.
-            raise RuntimeError("llm_transport_"+type(exc).__name__) from None
+        for attempt in range(1+len(_RETRY_DELAYS)):
+            try:
+                with urlopen(req, timeout=420) as response:
+                    payload = json.load(response)
+                break
+            except HTTPError as exc:
+                if exc.code in _TRANSIENT_HTTP_CODES and attempt<len(_RETRY_DELAYS):
+                    time.sleep(_RETRY_DELAYS[attempt])
+                    continue
+                raise RuntimeError("llm_transport_HTTPError") from None
+            except (URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
+                if attempt<len(_RETRY_DELAYS):
+                    time.sleep(_RETRY_DELAYS[attempt])
+                    continue
+                raise RuntimeError("llm_transport_"+type(exc).__name__) from None
+            except Exception as exc:
+                # Never include headers or response bodies in error logs.
+                raise RuntimeError("llm_transport_"+type(exc).__name__) from None
         choice = payload["choices"][0]
         truncated = choice.get("finish_reason") == "length"
         tokens = usage_tokens(payload["usage"])
         cost = estimate_usd(tokens)
-        if self.spent+cost > self.max_usd:
-            raise BudgetCapReached("budget_cap_reached")
         self.spent += cost
         self.calls += 1
         self.ledger.append({"utc":datetime.now(timezone.utc).isoformat(), "usage":tokens, "usd":cost})
         self.ledger_path.parent.mkdir(parents=True, exist_ok=True)
         self.ledger_path.write_text(json.dumps(self.ledger, indent=2)+"\n")
+        if self.spent > self.max_usd:
+            raise BudgetCapReached("budget_cap_reached")
         if truncated:
             raise ValueError("truncated_llm_response")
         return parse_content(choice["message"]["content"])

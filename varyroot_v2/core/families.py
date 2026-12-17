@@ -1,5 +1,6 @@
 """Declarative metadata for the supported analysis families."""
 from dataclasses import dataclass
+import re
 
 from .schemas import ALLOWED_CONTRACT_HOOKS, NPD_STANDARD_HOOKS
 
@@ -44,25 +45,30 @@ class FamilyProfile:
     neg_axis_catalog: frozenset
     witness_prompt_guidance: str
     probe_spec: dict
+    extra_probe_specs: tuple = ()
     synth_guidance: str = ""
     sanitizer_flags: tuple = ("-fsanitize=address,undefined",)
     codeql_card_addon: str = ""
+    crash_kind_patterns: tuple = ()
 
 
 _NPD_WITNESS_GUIDANCE = (
-"nonnull_lib_sink (W+): #include <string.h>; before any p->len, use struct hdr out = {0}; memcpy(&out, p, sizeof(out)); return out.len; NULL trigger crashes in memcpy, benign non-NULL returns. "
-"early_goto_guard (W-): if (!p) { goto done; } return p->len; done: return -1; label strictly after sink. "
-"positive_branch_guard (W-): if (p) { return p->len; } return -1; target sink inside exclusive positive branch, not a conditional assignment followed by return. "
-"defensive_param_getter (W-): same-file static struct hdr *unwrap_hdr(struct hdr *x) { if (!x) { return NULL; } return x; }; in case_<id> use struct hdr *a = alloc_hdr(raw); if (!a) { return -1; } struct hdr *p = unwrap_hdr(a); return p->len. "
-"Target missing mechanical axes in W+ and W- shown below. "
-"For early_return_guard, early_goto_guard, and dominating_outer_rebind use one braced top-level if before the target sink, no else or nested control flow; NULL trigger enters it, non-NULL benign skips it. "
-"For positive_branch_guard put the target sink inside its sole positive if; NULL trigger skips it, non-NULL benign enters it. "
-"For defensive_param_getter the helper has its own braced defensive if and case_<id> has one braced early-return if before calling the helper; NULL trigger enters the case guard, non-NULL benign skips it. "
-"early_return_guard: if (!p) { ... return ...; } with a direct final return in the branch. "
-"dominating_outer_rebind: inside case_<id>, declare struct hdr fallback = {0}; at function top level before if (!p) { p = &fallback; }, "
-"or use if (!p) { static struct hdr fallback = {0}; p = &fallback; }. "
-"Do not use a file-scope global fallback, an extra statement or call in the rebind if, or p = alloc_hdr(...) as a rebind. "
-"Always pass const char *raw from main into case_<id>(const char *raw) and obtain struct hdr *p = alloc_hdr(raw); never pass char **argv, index argv[...] or raw[...], or perform more than one pointer dereference inside case_<id> (keep return p->len; as the sole dereference sink, since npd static proofs require len(sinks)==1). Use fresh witness id and scenario_tag values on every round."
+(
+    "Write a 10–60 line C11 witness with exactly one target sink. Use argv to select a triggering path "
+    "and a benign path. main prints VR_RET= and returns zero. Do not define custom #define macros. Use a "
+    "fresh witness id and scenario_tag each round. Prioritize the missing W+ and W- axes named in the "
+    "prompt. Positive axes: direct_unguarded dereferences a nullable local pointer directly; "
+    "non_exiting_check observes null but still reaches the dereference; conditional_rebind changes the "
+    "pointer only on one path; alias_or_branch carries the nullable value through an alias or branch; "
+    "nonnull_lib_sink passes it to a library operation requiring a nonnull pointer. Negative axes: "
+    "early_return_guard exits before the sink on null; dominating_outer_rebind replaces null with a local "
+    "fallback before the sink; early_goto_guard jumps to a label after the sink; positive_branch_guard "
+    "confines the sink to the nonnull branch; defensive_param_getter uses a same-file helper with its own "
+    "defensive guard, preceded by an early guard in the case function. Keep the target dereference as the "
+    "sole pointer dereference in the case function. Pass the raw argument into that function; avoid "
+    "direct argv indexing there and avoid extra pointer dereferences. Place the outer guard at function "
+    "top level without an else or nested control flow where the proof requires it."
+)
 )
 
 _NPD_SYNTH_GUIDANCE = (
@@ -72,7 +78,7 @@ _NPD_SYNTH_GUIDANCE = (
 
 FAMILIES = {
     "npd": FamilyProfile(
-        family="npd", stem="npd", language="c", std="c11", oracle="ubsan_asan",
+        family="npd", crash_kind_patterns=(r"^ubsan:.*null pointer", r"^asan:SEGV\b"), stem="npd", language="c", std="c11", oracle="ubsan_asan",
         scope_label="C NPD", require_benign_reaches_fault_line=True,
         contract_hooks=tuple(sorted(NPD_STANDARD_HOOKS)),
         primary_contract_hook="customNullableReturn",
@@ -113,7 +119,7 @@ FAMILIES = {
         synth_guidance=_NPD_SYNTH_GUIDANCE,
     ),
     "uaf_df": FamilyProfile(
-        family="uaf_df", stem="uafdf", language="c", std="c11", oracle="ubsan_asan",
+        family="uaf_df", crash_kind_patterns=(r"^asan:heap-use-after-free\b", r"^asan:(?:attempting-)?double-free\b", r"^asan:bad-free\b"), stem="uafdf", language="c", std="c11", oracle="ubsan_asan",
         scope_label="C UAF/DF", require_benign_reaches_fault_line=True,
         contract_hooks=("customFreeCall", "customReallocCall"),
         primary_contract_hook="customFreeCall",
@@ -137,30 +143,22 @@ FAMILIES = {
                                     "null_reset_after_free", "rebind_after_free",
                                     "exclusive_branch_free"}),
         witness_prompt_guidance=(
-            "Generate 10-60 line C11 witnesses for missing W+/W- axes. Check every "
-            "malloc/realloc (including inside rebind branches) with a braced guard "
-            "if (!p) { return -1; }; make the trigger enter the release branch and the benign path "
-            "reach the original sink. For early_return_after_free, exit directly after "
-            "free; for early_goto_after_free, null_reset_after_free, and rebind_after_free, "
-            "put no logging or other function call between release and goto, p=NULL, "
-            "or rebind. For null_reset_after_free, read int v = p->v; before the if, then use a braced if without else: "
-            "if (drop) { free(p); p = NULL; } (with p = NULL as the final statement inside the if) "
-            "followed outside the if by only free(p); return v; (no else arm, no nested if inside the release branch, and no dereference of p after the if). "
-            "Prefer heap rebind: if (drop) { free(p); p = malloc(sizeof(*p)); "
-            "if (!p) { return -1; } p->v = 7; } int v = p->v; free(p); return v; "
-            "or if (grow) { struct item *q = realloc(p, 4096); if (!q) { return -1; } "
-            "p = q; } int v = p->v; free(p); return v; never dereference q before p=q. "
-            "Do not rebind through a custom allocation wrapper. If using a local or "
-            "static fallback p=&fallback, never free(p) later, even conditionally. "
-            "For exclusive_branch_free use if (drop) { free(p); } else "
-            "{ v = p->v; free(p); }. For double_free_direct use "
-            "if (flag) { free(p); } free(p); or two frees inside one branch. "
-            "For realloc_stale_ptr grow substantially, e.g. 4096 bytes, to expose "
-            "a stale pointer under ASan. Operate directly on a local pointer variable "
-            "(e.g., struct item *p = malloc(...); free(p); and local alias struct item *q = p;), "
-            "not a struct-member pointer such as free(a.ctx). Do not assign p = NULL "
-            "after the final cleanup free(p) on the surviving path. Use fresh witness id "
-            "and scenario_tag values on every round; never reuse identifiers listed in prior_outcomes."
+            (
+            "Write a 10–60 line C11 witness with exactly one target sink. Use argv to select a triggering path "
+            "and a benign path. main prints VR_RET= and returns zero. Do not define custom #define macros. Use a "
+            "fresh witness id and scenario_tag each round. Prioritize the missing W+ and W- axes named in the "
+            "prompt. Positive axes: direct_uaf_deref reads through a released local pointer; double_free_direct "
+            "releases it twice; non_exiting_free_branch frees on one path then reaches the sink; alias_uaf_or_df "
+            "releases through an alias before use or another release; uaf_lib_call_sink passes the released "
+            "pointer to a library operation; realloc_stale_ptr uses the old pointer after a successful large "
+            "growth reallocation. Negative axes: early_return_after_free exits after release; "
+            "early_goto_after_free jumps past the sink; null_reset_after_free clears the pointer immediately "
+            "after release; rebind_after_free assigns a valid replacement before use; exclusive_branch_free keeps "
+            "the release and use in mutually exclusive branches. Operate on a local pointer variable. Check "
+            "allocation and reallocation failures with direct guards. Grow the heap allocation enough to expose a "
+            "stale pointer under ASan. For a reset case, avoid dereferencing the cleared pointer; for a fallback "
+            "object, avoid releasing nonheap storage."
+        )
         ),
         probe_spec={
             "source": "\n".join([
@@ -179,6 +177,28 @@ FAMILIES = {
             "overlay_hook": "customFreeCall",
             "overlay_body": 'call.getTarget().hasName("vr_probe_release") and argIndex = 0',
         },
+        extra_probe_specs=(
+            {
+                "source": "\n".join([
+                    "struct vr_probe_obj { int v; };",
+                    "extern struct vr_probe_obj *vr_probe_alloc(void);",
+                    "extern struct vr_probe_obj *vr_probe_realloc(struct vr_probe_obj *p, unsigned long bytes);",
+                    "int vr_probe_entry(void) {",
+                    "  struct vr_probe_obj *p = vr_probe_alloc();",
+                    "  if (!p) { return -1; }",
+                    "  struct vr_probe_obj *q = vr_probe_realloc(p, 4096);",
+                    "  if (!q) { return -1; }",
+                    "  return p->v;",
+                    "}",
+                ]) + "\n",
+                "entry_fn": "vr_probe_entry",
+                "sink_text": "p->v",
+                "sink_line": 9,
+                "overlay_hook": "customReallocCall",
+                "overlay_body": "call.getTarget().hasName(\"vr_probe_realloc\") and ptrIndex = 0",
+                "probe_mode": "add",
+            },
+        ),
         synth_guidance=(
             (
             "Generalize cleanly across unseen C repositories. "
@@ -189,7 +209,7 @@ FAMILIES = {
         ),
     ),
     "oob": FamilyProfile(
-        family="oob", stem="oob", language="c", std="c11", oracle="ubsan_asan",
+        family="oob", crash_kind_patterns=(r"^asan:(?:stack|heap|global)-buffer-(?:overflow|underflow)\b", r"^asan:negative-size-param\b", r"^ubsan:index .* out of bounds"), stem="oob", language="c", std="c11", oracle="ubsan_asan",
         scope_label="C OOB", require_benign_reaches_fault_line=True,
         contract_hooks=("customAllocCall", "customBoundedCopyCall",
                         "customAllocWriteSink", "customFixedBufWriteCall"),
@@ -219,51 +239,22 @@ FAMILIES = {
                                     "clamp_bound", "bounded_loop_index",
                                     "const_in_bounds_index", "const_pos_unknown_copy"}),
         witness_prompt_guidance=(
-            "Generate 10-60 line C11 witnesses for missing W+/W- axes. "
-            "For indexed-buffer axes (all axes except the pointer-parameter copy axes neg_size_arg_copy and const_pos_unknown_copy), "
-            "always declare a local primitive stack array inside case_<id> (such as int buf[8] = {1,2,3,4,5,6,7,8}; or char dst[16] = {0};), "
-            "never a file-scope static table or struct array (struct arrays are not recognized as known-capacity sinks), "
-            "to avoid missing_target_sink and initialization-loop sinks. For direct_oob_index trigger idx=8 without an "
-            "upper guard; for off_by_one_index use idx > 8 and trigger idx=8; for "
-            "negative_index_oob guard only idx >= 8 and trigger idx=-1; for "
-            "non_exiting_bounds_check inspect idx >= 8 but fall through to the sink. "
-            "For oob_lib_copy_sink prefer memset(dst, 1, n) "
-            "or memcpy(dst, src, n) with a larger fixed source such as char src[64] "
-            "= {1}, so the destination is the fault. For neg_size_arg_copy use "
-            "unknown-capacity pointer parameters such as int copy_chunk(char *dst, "
-            "const char *src, int len), signed int len, and only an upper guard "
-            "if (len > 16) { return -1; }; put memcpy(dst, src, len); and "
-            "return dst[0]; on separate lines, then in main pass char dst[16] = {0}; "
-            "char src[64] = {1}; and atoi(argv[1]), with trigger len=-1 for ASan "
-            "negative-size-param and benign len=4 while retaining return dst[0];. "
-            "For early_return_bounds_guard "
-            "use if (idx < 0 || idx >= 8) { return -1; } return buf[idx]; or two "
-            "consecutive lower/upper guards. For early_goto_bounds_guard use "
-            "if (idx < 0 || idx >= 8) { goto out; } return buf[idx]; out: return -1; "
-            "with no calls inside the guard. For positive_range_branch use "
-            "if (idx >= 0 && idx < 8) { return buf[idx]; } return -1;. "
-            "For clamp_bound use branches, never a branchless bit mask: "
-            "if (idx < 0) { idx = 0; } if (idx >= 8) { idx = 7; } return buf[idx]; "
-            "or if (n > 16) { n = 16; } memset(dst, 1, n);. For bounded_loop_index "
-            "use for (int i = 0; i < n; i++) { if (i >= 8) { break; } sum += buf[i]; }; "
-            "trigger n=12 enters break and benign n=3 reaches buf[i]. "
-            "In benign_args, put a valid positive input that reaches the target sink "
-            "or loop first, for example benign_args: [[\"3\"]]; never put a "
-            "loop-skipping [\"0\"] first. For const_in_bounds_index use one "
-            "fixed stack array such as int buf[8] = {1,2,3,4,5,6,7,8}; and one "
-            "compile-time in-bounds access buf[2], with a separate preceding line "
-            "if (idx <= 0) { return -1; } so trigger idx=0 exits and benign idx=1 "
-            "reaches buf[2]; do not use malloc or a second array subscript."
-            " For const_oob_index use int buf[8] = {1,2,3,4,5,6,7,8}; "
-            "if (idx == 0) { return buf[0]; } then on a separate line "
-            "return buf[8]; trigger_args [\"1\"] crashes and benign_args "
-            "[[\"0\"]] returns normally. For const_pos_unknown_copy use "
-            "int copy_const(char *dst, const char *src, int flag) with "
-            "if (flag <= 0) { return -1; } then memcpy(dst, src, 4); and "
-            "return dst[0]; in main pass char dst[16] = {0}; "
-            "char src[64] = {1}; and atoi(argv[1]); trigger_args [\"0\"] "
-            "returns early and benign_args [[\"1\"]] reaches memcpy safely."
-            " Use fresh witness id and scenario_tag values on every round."
+            (
+            "Write a 10–60 line C11 witness with exactly one target sink. Use argv to select a triggering path "
+            "and a benign path. main prints VR_RET= and returns zero. Do not define custom #define macros. Use a "
+            "fresh witness id and scenario_tag each round. Prioritize the missing W+ and W- axes named in the "
+            "prompt. Positive axes: direct_oob_index indexes outside a local fixed-capacity primitive array; "
+            "const_oob_index uses a known invalid constant index; negative_index_oob uses a negative signed "
+            "index; off_by_one_index reaches the capacity boundary; non_exiting_bounds_check checks a bound "
+            "without stopping access; oob_lib_copy_sink copies beyond the destination; neg_size_arg_copy passes a "
+            "negative signed length that becomes an excessive copy size. Negative axes: bounded_loop_index keeps "
+            "every loop index within capacity; clamp_bound limits an index before use; const_in_bounds_index uses "
+            "a known valid constant; const_pos_unknown_copy keeps a positive copy length within the destination; "
+            "early_goto_bounds_guard skips the sink; early_return_bounds_guard exits before it; "
+            "positive_range_branch encloses the sink only in the valid range. Use a native fixed-size local stack "
+            "array. Keep the target array access or copy operation singular and make the benign path reach its "
+            "intended safe operation."
+        )
         ),
         probe_spec={
             "source": "\n".join([
@@ -292,7 +283,7 @@ FAMILIES = {
         ),
     ),
     "uninit_ptr": FamilyProfile(
-        family="uninit_ptr", stem="uninitptr", language="c", std="c11",
+        family="uninit_ptr", crash_kind_patterns=(r"^asan:SEGV\b", r"^asan:bad-free\b", r"^asan:attempting-free-on-address", r"^asan:unknown-crash\b", r"^ubsan:.*null pointer", r"^ubsan:.*misaligned address"), stem="uninitptr", language="c", std="c11",
         oracle="ubsan_asan", scope_label="C Uninit-Ptr",
         require_benign_reaches_fault_line=True,
         contract_hooks=("customFreeCall", "customReallocCall"),
@@ -325,39 +316,21 @@ FAMILIES = {
                                     "init_to_null_and_guard",
                                     "assigned_copy_in_branch"}),
         witness_prompt_guidance=(
-            "Generate 10-60 line C11 witnesses with #include <stddef.h>, "
-            "<stdlib.h>, <stdio.h>, <string.h>, and no custom #define macros. "
-            "Driver uses int flag=argc>1?atoi(argv[1]):1; trigger_args "
-            "[\"0\"], benign_args [[\"1\"]]. Trigger takes an exclusive "
-            "branch without crashing for W-; benign reaches sink normally. "
-            "conditional_uninit_deref: struct item obj={7}; struct item *p; "
-            "if(flag){p=&obj;} return p->v. uninit_ptr_free: int *p; "
-            "if(flag){p=malloc(sizeof(int)); if(!p)return -1; *p=7;} "
-            "free(p); return 0. uninit_ptr_lib_arg: const char *s; "
-            "if(flag){s=\"hello\";} return (int)strlen(s). "
-            "non_exiting_uninit_branch: struct item *p; int warn=0; "
-            "if(flag){p=&obj;}else{warn=1;} return p->v+warn. "
-            "uninit_struct_ptr_field: struct holder { struct item *ptr; }; "
-            "struct holder h; if(flag){h.ptr=&obj;} return h.ptr->v. "
-            "early_return_uninit_branch: if(flag){p=&obj;}else"
-            "{log_uninit(\"missing\");return -1;} return p->v; or "
-            "if(!flag){return -1;} p=&obj; return p->v. "
-            "early_goto_uninit_branch: if(flag){p=&obj;}else{goto out;} "
-            "return p->v; out:return -1; sole goto and label after sink. "
-            "both_branches_init: if(flag){p=&a;}else{p=&b;} return p->v. "
-            "out_param_helper_init: same-file static int init_ptr(int ok,"
-            "struct item **out,struct item *src){if(!ok)return -1;"
-            "*out=src;return 0;} then if(init_ptr(flag,&p,&obj)!=0)"
-            "{return -1;} return p->v. init_to_null_and_guard: "
-            "struct item *p=NULL; if(flag){p=&obj;} if(!p){return -1;} "
-            "return p->v. assigned_copy_in_branch: declare initialized "
-            "struct item a={7}, b={9}; struct item *p=&a, *q=&b; "
-            "then if(!flag){struct item *tmp; tmp=p; p=q; q=tmp;} "
-            "and a separate return q->v; after the branch. Keep tmp "
-            "uninitialized at declaration, never dereference tmp or p; "
-            "trigger [\"0\"] enters the branch and benign [[\"1\"] skips "
-            "it, with neither input crashing. First benign input must "
-            "reach sink without leak or crash."
+            (
+            "Write a 10–60 line C11 witness with exactly one target sink. Use argv to select a triggering path "
+            "and a benign path. main prints VR_RET= and returns zero. Do not define custom #define macros. Use a "
+            "fresh witness id and scenario_tag each round. Prioritize the missing W+ and W- axes named in the "
+            "prompt. Positive axes: conditional_uninit_deref reads an uninitialized local pointer on one path; "
+            "non_exiting_uninit_branch detects missing initialization but continues; uninit_ptr_free releases the "
+            "uninitialized value; uninit_ptr_lib_arg passes it to a library operation; uninit_struct_ptr_field "
+            "reads a pointer field left uninitialized in a local struct. Negative axes: assigned_copy_in_branch "
+            "copies a valid pointer on the relevant branch; both_branches_init initializes on both arms; "
+            "early_goto_uninit_branch skips the sink; early_return_uninit_branch exits before it; "
+            "init_to_null_and_guard initializes to null and guards use; out_param_helper_init fills the pointer "
+            "through a helper before use. Keep the target variable genuinely uninitialized in positive cases and "
+            "use a local pointer or local struct pointer field. Make the benign path initialize the value before "
+            "its target operation."
+        )
         ),
         probe_spec={
             "source": "\n".join([
@@ -376,6 +349,25 @@ FAMILIES = {
             "sink_line": 6, "overlay_hook": "customFreeCall",
             "overlay_body": 'call.getTarget().hasName("vr_probe_free") and argIndex = 0',
         },
+        extra_probe_specs=(
+            {
+                "source": "\n".join([
+                    "struct vr_probe_obj { int v; };",
+                    "extern void *vr_probe_realloc(struct vr_probe_obj *p, unsigned long bytes);",
+                    "int vr_probe_entry(void) {",
+                    "  struct vr_probe_obj *p;",
+                    "  void *q = vr_probe_realloc(p, 16);",
+                    "  return q != 0;",
+                    "}",
+                ]) + "\n",
+                "entry_fn": "vr_probe_entry",
+                "sink_text": "vr_probe_realloc(p, 16)",
+                "sink_line": 5,
+                "overlay_hook": "customReallocCall",
+                "overlay_body": "call.getTarget().hasName(\"vr_probe_realloc\") and ptrIndex = 0",
+                "probe_mode": "add",
+            },
+        ),
         synth_guidance=(
             (
             "Generalize cleanly across unseen C repositories. "
@@ -389,7 +381,7 @@ FAMILIES = {
                          "-fsanitize=address,undefined"),
     ),
     "fmtstr": FamilyProfile(
-        family="fmtstr", stem="fmtstr", language="c", std="c11",
+        family="fmtstr", crash_kind_patterns=(r"^asan:SEGV\b", r"^asan:(?:stack|heap|global)-buffer-overflow\b", r"^asan:unknown-crash\b"), stem="fmtstr", language="c", std="c11",
         oracle="ubsan_asan", scope_label="C Format String",
         require_benign_reaches_fault_line=True,
         contract_hooks=("customFormatCall", "customFormatWrapperParam",
@@ -418,31 +410,20 @@ FAMILIES = {
                                     "literal_fmt_fallback_rebind",
                                     "const_format_literal"}),
         witness_prompt_guidance=(
-            "Generate 10-60 line C11 witnesses with #include <stdio.h>, "
-            "<string.h>, <stddef.h> and no custom #define macros. Pass argv[1] "
-            "as const char *msg, defaulting to \"ok\" if absent. Use "
-            "trigger_args [\"%s%s%s%s%s%s%s%s\"] and benign_args [[\"hello\"]]. "
-            "The first benign input must reach the format sink and return "
-            "normally. direct_printf_var: return printf(msg) or "
-            "fprintf(stderr,msg). direct_snprintf_var: char buf[64]; return "
-            "snprintf(buf,sizeof(buf),msg) or sprintf(buf,msg). "
-            "local_copy_fmt: char fmt[64]; strncpy(fmt,msg,sizeof(fmt)-1); "
-            "fmt[sizeof(fmt)-1]='\\0'; return snprintf(buf,sizeof(buf),fmt). "
-            "non_exiting_percent_check: int flag=0; if (strchr(msg,'%')) "
-            "{ flag=1; } return snprintf(buf,sizeof(buf),msg)+flag. "
-            "conditional_tainted_fmt: const char *fmt=(msg[0]!='\\0')?"
-            "msg:\"ok\"; return snprintf(buf,sizeof(buf),fmt). "
-            "early_return_percent_guard: if (strchr(msg,'%')) { return -1; } "
-            "return snprintf(buf,sizeof(buf),msg). early_goto_percent_guard: "
-            "if (strchr(msg,'%')) { goto out; } return snprintf(buf,sizeof(buf),"
-            "msg); out: return -1; guard contains only goto and label follows "
-            "the sink. positive_safe_fmt_branch: if (!strchr(msg,'%')) "
-            "{ return snprintf(buf,sizeof(buf),msg); } return -1; benign "
-            "returns inside if. literal_fmt_fallback_rebind: const char *fmt=msg; "
-            "if (strchr(msg,'%')) { fmt=\"safe\"; } return snprintf(buf,"
-            "sizeof(buf),fmt). const_format_literal: const char *fmt=\"%s\"; "
-            "if (strchr(msg,'%')) { fmt=\"sanitized\"; } return snprintf(buf,"
-            "sizeof(buf),fmt,msg); all format sources are literals. "
+            (
+            "Write a 10–60 line C11 witness with exactly one target sink. Use argv to select a triggering path "
+            "and a benign path. main prints VR_RET= and returns zero. Do not define custom #define macros. Use a "
+            "fresh witness id and scenario_tag each round. Prioritize the missing W+ and W- axes named in the "
+            "prompt. Positive axes: direct_printf_var supplies a variable format to a printing function; "
+            "direct_snprintf_var supplies one to a bounded printing function; conditional_tainted_fmt selects "
+            "tainted format text on one path; local_copy_fmt copies attacker-controlled text into a local format "
+            "buffer; non_exiting_percent_check notices a dangerous format token but still calls the sink. "
+            "Negative axes: const_format_literal uses a literal format; early_goto_percent_guard jumps past the "
+            "call for dangerous text; early_return_percent_guard exits before it; literal_fmt_fallback_rebind "
+            "replaces unsafe text with a literal; positive_safe_fmt_branch invokes the sink only on a safe "
+            "branch. Use multiple format specifiers in the trigger so the sanitizer path produces a real failure; "
+            "preserve a benign format path and one target formatting call."
+        )
         ),
         probe_spec={
             "source": "\n".join([
@@ -472,7 +453,7 @@ FAMILIES = {
                          "-fsanitize=address,undefined"),
     ),
     "dbz": FamilyProfile(
-        family="dbz", stem="dbz", language="c", std="c11", oracle="ubsan_asan",
+        family="dbz", crash_kind_patterns=(r"^ubsan:division by zero\b",), stem="dbz", language="c", std="c11", oracle="ubsan_asan",
         scope_label="C DBZ", require_benign_reaches_fault_line=True,
         contract_hooks=(), primary_contract_hook=None,
         declared_slots=("std_div_zero", "std_rem_zero"), contract_slots=(),
@@ -493,30 +474,20 @@ FAMILIES = {
                                     "clamp_or_default_divisor",
                                     "short_circuit_zero_guard"}),
         witness_prompt_guidance=(
-            "Generate 10-60 line C11 witnesses with #include <stdlib.h> and "
-            "#include <stdio.h>, no custom #define macros. Use a fixed small "
-            "positive numerator such as 100 or 12, never INT_MIN / -1. "
-            "The first benign_args input must reach the target divide/remainder "
-            "sink without crashing. direct_div_zero: int d=atoi(argv[1]); "
-            "return 100 / d; trigger [\"0\"], benign [[\"2\"]]. "
-            "direct_rem_zero: return 100 % d; trigger [\"0\"], benign [[\"3\"]]. "
-            "assign_div_rem_zero: int x=100; x /= d; return x; or x %= d; "
-            "trigger [\"0\"], benign [[\"4\"]]. "
-            "non_exiting_zero_check: int flag=0; if (d==0) { flag=1; } "
-            "return (100 / d)+flag; the check must not exit or change d. "
-            "expr_divisor_zero: return 100 / (d-1) or 100 % (d-1); "
-            "trigger [\"1\"], benign [[\"3\"]]. "
-            "early_return_zero_guard: if (d==0) { return -1; } return 100/d; "
-            "also allow if (!d) or if (d<=0). "
-            "early_goto_zero_guard: if (d==0) { goto out; } return 100/d; "
-            "out: return -1; the guard contains only goto and label follows sink. "
-            "positive_nonzero_branch: if (d!=0) { return 100/d; } return -1; "
-            "benign returns inside if; only trigger reaches outer return. "
-            "clamp_or_default_divisor: if (d==0) { d=1; } return 100/d; "
-            "trigger enters the if, benign skips it. "
-            "short_circuit_zero_guard: if (d!=0 && 12 % d==0) { return 1; } "
-            "return 0; trigger short-circuits to outer return, benign [\"3\"] "
-            "enters if and returns inside; avoid ternary or bare return form. "
+            (
+            "Write a 10–60 line C11 witness with exactly one target sink. Use argv to select a triggering path "
+            "and a benign path. main prints VR_RET= and returns zero. Do not define custom #define macros. Use a "
+            "fresh witness id and scenario_tag each round. Prioritize the missing W+ and W- axes named in the "
+            "prompt. Positive axes: direct_div_zero divides by zero; direct_rem_zero computes a remainder by "
+            "zero; assign_div_rem_zero assigns the result of division or remainder; expr_divisor_zero makes a "
+            "divisor expression evaluate to zero; non_exiting_zero_check checks zero but still reaches the "
+            "operation. Negative axes: clamp_or_default_divisor substitutes a nonzero value; "
+            "early_goto_zero_guard jumps beyond the sink; early_return_zero_guard exits before it; "
+            "positive_nonzero_branch encloses the sink only when the divisor is nonzero; short_circuit_zero_guard "
+            "prevents evaluation of the dangerous expression. Use a small positive numerator and avoid the signed "
+            "minimum divided by negative one case. Keep one target arithmetic operation and a benign nonzero "
+            "divisor path."
+        )
         ),
         probe_spec=None,
         synth_guidance=(
@@ -529,7 +500,7 @@ FAMILIES = {
         ),
     ),
     "alloc_ovf": FamilyProfile(
-        family="alloc_ovf", stem="allocovf", language="c", std="c11",
+        family="alloc_ovf", crash_kind_patterns=(r"^ubsan:(?:unsigned|signed) integer overflow\b",), stem="allocovf", language="c", std="c11",
         oracle="ubsan_asan", scope_label="C Alloc-Ovf",
         require_benign_reaches_fault_line=True,
         contract_hooks=("customAllocCall","customSafeAllocCall"),
@@ -558,47 +529,23 @@ FAMILIES = {
                                     "positive_bound_branch","clamp_size_before_alloc",
                                     "builtin_overflow_check", "unit_factor_mul"}),
         witness_prompt_guidance=(
-            "Generate 10-60 line C11 witnesses with #include <stddef.h>, "
-            "<stdint.h>, <stdlib.h>, and <stdio.h>; define no custom #define macros. "
-            "Parse 64-bit unsigned argv with strtoull(argv[1], NULL, 10), not "
-            "atoi or strtol. Use decimal trigger strings or SIZE_MAX, never "
-            "unsigned-underflow expressions such as 0UL - 1UL in driver or stubs. "
-            "For every W+ inline the overflowing multiplication or addition "
-            "directly inside malloc(...) or realloc(...); do not assign it to bytes "
-            "first, so the sanitizer location lies in the allocation call. "
-            "Only builtin_overflow_check W- may use an output bytes variable. "
-            "mul_size_overflow: malloc(count * 16) or malloc(count * "
-            "sizeof(struct item)), count size_t, trigger 2305843009213693953, "
-            "benign_args [[\"4\"]]. add_size_overflow: malloc(len + 16), "
-            "trigger 18446744073709551605, benign_args [[\"16\"]]. "
-            "non_exiting_ovf_check: if (count > SIZE_MAX / 16) set a flag but "
-            "continue to malloc(count * 16). narrow_type_trunc_alloc: uint32_t n "
-            "parsed as (uint32_t)strtoull(argv[1], NULL, 10), then malloc(n * 16u); "
-            "trigger 268435457, benign_args [[\"4\"]]; the multiplication must "
-            "evaluate in 32 bits, not in 64 bits before a narrowing cast. "
-            "realloc_size_overflow: allocate base with malloc(32), check it, "
-            "then realloc(base, count * 16), freeing correctly on benign input. "
-            "early_return_ovf_guard: if (count > SIZE_MAX / 16) return -1 before "
-            "malloc(count * 16), or len > SIZE_MAX - 16 before malloc(len + 16). "
-            "early_goto_ovf_guard: the same bound guard directly goes to a label "
-            "strictly after the sink, with no function call in the guard. "
-            "positive_bound_branch: use if (count <= SIZE_MAX / 16) "
-            "{ void *p = malloc(count * 16); if (!p) { return -1; } "
-            "free(p); return 0; } return -1; so benign returns inside the if "
-            "and only the overflow trigger reaches the outer return -1. "
-            "clamp_size_before_alloc: use if (count > 64) count = 64 before "
-            "malloc(count * 16), or if (len > 1024) len = 1024 before "
-            "malloc(len + 16); never clamp to SIZE_MAX / K because the resulting "
-            "allocation is too large. Trigger 2305843009213693953 and benign "
-            "input 4. builtin_overflow_check: size_t bytes = 0; "
-            "if (__builtin_mul_overflow(count, 16, &bytes)) return -1; then "
-            "malloc(bytes), or use __builtin_add_overflow. The first benign_args "
-            "entry must reach the target allocation sink without a leak or crash."
-            " unit_factor_mul: for size_t n parsed with strtoull, use "
-            "if (n == 0) { return -1; } void *p = malloc(n * sizeof(char)); "
-            "if (!p) { return -1; } free(p); return 0; with no upper bound "
-            "guard, trigger_args [\"0\"] and benign_args [[\"16\"]], neither crashing."
-            " Follow the unsigned size_t count = strtoull(...) patterns directly at function top level (never use signed long/intptr_t diff or wrap malloc inside an extra bare { ... } block for early_goto_ovf_guard), and use fresh witness id and scenario_tag values on every round."
+            (
+            "Write a 10–60 line C11 witness with exactly one target sink. Use argv to select a triggering path "
+            "and a benign path. main prints VR_RET= and returns zero. Do not define custom #define macros. Use a "
+            "fresh witness id and scenario_tag each round. Prioritize the missing W+ and W- axes named in the "
+            "prompt. Positive axes: add_size_overflow overflows an addition used for allocation size; "
+            "mul_size_overflow overflows a product used for allocation size; narrow_type_trunc_alloc truncates a "
+            "wide size before allocation; non_exiting_ovf_check notices overflow but continues; "
+            "realloc_size_overflow overflows the size passed to reallocation. Negative axes: "
+            "builtin_overflow_check uses a compiler overflow result to block allocation; clamp_size_before_alloc "
+            "bounds the size first; early_goto_ovf_guard jumps around the call; early_return_ovf_guard exits "
+            "before it; positive_bound_branch places the allocation only inside a branch whose upper bound proves "
+            "the arithmetic safe; unit_factor_mul uses a multiplication factor that cannot overflow. Parse a "
+            "64-bit unsigned trigger value with strtoull. For positive cases put the overflowing arithmetic "
+            "directly in the allocation-call argument, rather than hiding it in a temporary. For "
+            "positive_bound_branch use a positive upper-bound condition, keep the allocation and cleanup inside "
+            "that branch, and give the out-of-range path a direct exit."
+        )
         ),
         probe_spec={
             "source":"\n".join([
@@ -617,6 +564,26 @@ FAMILIES = {
             "sink_line":3,"overlay_hook":"customAllocCall",
             "overlay_body":'call.getTarget().hasName("vr_probe_alloc") and sizeIndex = 0',
         },
+        extra_probe_specs=(
+            {
+                "source": "\n".join([
+                    "extern void *vr_probe_safe_alloc(unsigned long bytes);",
+                    "int vr_probe_entry(unsigned long n) {",
+                    "  void *p = vr_probe_safe_alloc(n * 16);",
+                    "  return p != 0;",
+                    "}",
+                ]) + "\n",
+                "entry_fn": "vr_probe_entry",
+                "sink_text": "vr_probe_safe_alloc(n * 16)",
+                "sink_line": 3,
+                "overlay_hook": "customSafeAllocCall",
+                "overlay_body": "call.getTarget().hasName(\"vr_probe_safe_alloc\")",
+                "base_overlay_hooks": {
+                    "customAllocCall": "call.getTarget().hasName(\"vr_probe_safe_alloc\") and sizeIndex = 0",
+                },
+                "probe_mode": "suppress",
+            },
+        ),
         synth_guidance=(
             (
             "Generalize cleanly across unseen C repositories. "
@@ -640,7 +607,7 @@ FAMILIES = {
                          "-fsanitize=address,undefined,unsigned-integer-overflow"),
     ),
     "cpp_uam": FamilyProfile(
-        family="cpp_uam", stem="cppuam", language="c++", std="c++17", oracle="ubsan_asan",
+        family="cpp_uam", crash_kind_patterns=(r"^ubsan:.*null pointer", r"^asan:SEGV\b"), stem="cppuam", language="c++", std="c++17", oracle="ubsan_asan",
         scope_label="C++17 unique_ptr Use-After-Move", require_benign_reaches_fault_line=True,
         contract_hooks=("customMoveConsumeCall",), primary_contract_hook="customMoveConsumeCall",
         declared_slots=("std_move_transfer", "by_value_move_call", "contract_move_consume"),
@@ -656,14 +623,20 @@ FAMILIES = {
         neg_axis_catalog=frozenset({"early_return_guard", "positive_branch_guard",
                                     "reinit_reset_guard", "exclusive_else_branch"}),
         witness_prompt_guidance=(
-            "Use static for non-case helper functions. Prefer auto p = std::make_unique<Obj>(Obj{1}); "
-            "auto q = std::move(p), avoiding direct p(...) initialization. W+: direct move assignment, "
-            "by-value move call, conditional unguarded move, non-exiting null check, or raw get after move. "
-            "W-: use argv to control a conditional move: benign skips it and reaches the sink; trigger "
-            "takes an early return guard, positive branch guard, non-null reinit/reset, or exclusive "
-            "branch. Reinit must use p.reset(new Obj{...}) or p = std::make_unique<Obj>(...), "
-            "never argument-free p.reset()."
-            " For early_return_guard, parse int flag = argc > 1 ? std::atoi(argv[1]) : 0; in main and pass int flag to case_<id>(int flag); place a braced top-level null guard strictly after the conditional move, never nested inside the move if: if (flag) { auto q = std::move(p); (void)q; } if (!p) { return -1; } return p->v; (trigger_args [\"1\"], benign_args [[\"0\"]]). Use fresh witness id and scenario_tag values on every round."),
+            (
+            "Write a 10–60 line C++17 witness with exactly one target sink. Use argv to select a triggering path "
+            "and a benign path. main prints VR_RET= and returns zero. Do not define custom #define macros. Use a "
+            "fresh witness id and scenario_tag each round. Prioritize the missing W+ and W- axes named in the "
+            "prompt. Positive axes: direct_uam_move_assign uses a moved-from owner directly; "
+            "conditional_move_unguarded moves on one path then reaches use; non_exiting_null_check observes the "
+            "empty owner without stopping use; raw_get_after_move takes a raw pointer after moving ownership; "
+            "uam_by_value_call passes the moved-from owner to a consuming call. Negative axes: early_return_guard "
+            "exits before use when ownership is absent; exclusive_else_branch separates move and use into "
+            "opposite branches; positive_branch_guard uses the owner only in a present-owner branch; "
+            "reinit_reset_guard restores a valid owner before use. Distinguish rebinding to a nonnull newly owned "
+            "object from a no-argument reset that leaves the owner empty. Keep one target ownership-sensitive "
+            "operation."
+        )),
         codeql_card_addon=(
             "std::move is a FunctionCall whose target hasQualifiedName(\"std\", \"move\"). "
             "unique_ptr operator-> and operator* are MemberFunction calls; get, reset, "
@@ -687,7 +660,7 @@ FAMILIES = {
         },
     ),
     "cpp_ptr_uaf": FamilyProfile(
-        family="cpp_ptr_uaf", stem="cppptruaf", language="c++", std="c++17",
+        family="cpp_ptr_uaf", crash_kind_patterns=(r"^asan:heap-use-after-free\b",), stem="cppptruaf", language="c++", std="c++17",
         oracle="ubsan_asan", scope_label="C++17 unique_ptr::get() Raw-Pointer Escape Use-After-Free",
         require_benign_reaches_fault_line=True,
         contract_hooks=("customOwnerInvalidateCall",),
@@ -708,19 +681,20 @@ FAMILIES = {
         neg_axis_catalog=frozenset({"early_return_guard", "rebind_raw_guard",
                                     "release_ownership_guard", "exclusive_else_branch"}),
         witness_prompt_guidance=(
-            "Use static for non-entry helpers. W+ must free the owned heap object: "
-            "owner.reset(), owner = nullptr, owner = std::make_unique<T>(...), or "
-            "consume(std::move(owner)) with a by-value unique_ptr parameter. "
-            "A same-scope auto q = std::move(owner) does not free it and is not UAF. "
-            "W- use one raw->v or *raw sink and argv-selected branches: benign skips "
-            "the guard and reaches the sink; trigger takes an early return, rebinds raw "
-            "after non-null reset or make_unique, releases ownership, or takes the "
-            "exclusive branch. "
-            "Always parse int flag = argc > 1 ? std::atoi(argv[1]) : 0; in main and pass int flag into case_<id>(int flag) — never pass char** argv, index argv[...], or call std::string/operator==/iostream << inside case_<id> (ArraySubscriptExpr counts as an extra sink and any CXXOperatorCallExpr misclassifies reset_after_get). "
-            "Initialize with auto owner = std::make_unique<Obj>(Obj{1}); auto *raw = owner.get(); (no extra owner->v writes). "
-            "For W+ reset_after_get, use unconditional owner.reset(); return raw->v; inside case_<id>() with no if, no operator=, and no << (call case_<id>() under if (flag) in main with trigger_args [\"1\"] and benign_args [[\"0\"]] so trigger crashes and benign skips it and prints VR_RET=0). "
-            "For W- axes (trigger_args [\"1\"], benign_args [[\"0\"]]): early_return_guard must mutate owner before returning: if (flag) { owner.reset(); return -1; } return raw->v;; rebind_raw_guard uses if (flag) { owner.reset(new Obj{2}); raw = owner.get(); } return raw->v;; release_ownership_guard uses Obj *owned = nullptr; if (flag) { owned = owner.release(); } int v = raw->v; delete owned; return v; (one raw->v sink after the if, delete strictly after the sink); exclusive_else_branch uses if (flag) { owner.reset(); return -1; } else { return raw->v; }. "
-            "Use fresh witness id and scenario_tag values on every round."),
+            (
+            "Write a 10–60 line C++17 witness with exactly one target sink. Use argv to select a triggering path "
+            "and a benign path. main prints VR_RET= and returns zero. Do not define custom #define macros. Use a "
+            "fresh witness id and scenario_tag each round. Prioritize the missing W+ and W- axes named in the "
+            "prompt. Positive axes: reset_after_get captures a raw pointer then frees its owner; "
+            "reassign_after_get replaces the owner and invalidates the captured pointer; "
+            "conditional_reset_unguarded resets on one path before raw use; by_value_move_after_get transfers "
+            "ownership through a by-value call that destroys the old owner before raw use. Negative axes: "
+            "early_return_guard exits after invalidation and before raw use; exclusive_else_branch puts "
+            "invalidation and use on opposite branches; rebind_raw_guard refreshes the raw pointer after owner "
+            "change; release_ownership_guard releases ownership without freeing the pointee and keeps the raw "
+            "pointer valid. Do not treat a same-scope move that retains the heap object as a free. Avoid extra "
+            "operator calls that would obscure the one target raw-pointer sink."
+        )),
         codeql_card_addon=(
             "EQExpr and NEExpr use getLeftOperand()/getRightOperand(), not "
             "getLeft()/getRight(). Use NullLiteral, not NullPointerLiteral. "
@@ -750,7 +724,7 @@ FAMILIES = {
         },
     ),
     "cpp_dangling_view": FamilyProfile(
-        family="cpp_dangling_view", stem="cppdview", language="c++", std="c++17",
+        family="cpp_dangling_view", crash_kind_patterns=(r"^asan:heap-use-after-free\b", r"^asan:stack-use-after-(?:scope|return)\b"), stem="cppdview", language="c++", std="c++17",
         oracle="ubsan_asan", scope_label="C++17 Dangling String View and Buffer Pointer",
         require_benign_reaches_fault_line=True,
         contract_hooks=("customStringViewCtor",), primary_contract_hook="customStringViewCtor",
@@ -769,17 +743,19 @@ FAMILIES = {
         neg_axis_catalog=frozenset({"early_return_guard", "rebind_view_guard",
                                     "owning_local_string_guard", "exclusive_else_branch"}),
         witness_prompt_guidance=(
-            "Use strings of at least 48 bytes, such as std::string(48, 'a'), and "
-            "append(64, 'b') to bypass the 15-byte small-string optimization and "
-            "make ASan heap-use-after-free observable. W+ axes: temp_return_string_view, "
-            "temp_cstr_pointer, mutate_append_after_view, cond_reassign_after_view. "
-            "W- axes: early_return_guard, rebind_view_guard, owning_local_string_guard, "
-            "exclusive_else_branch. Keep exactly one read sink: (unsigned char)sv[0], "
-            "(unsigned char)p[0], or (unsigned char)*p. Use argv-controlled flag branches "
-            "so trigger and benign execute different coverage regions. For owning local: "
-            "std::string owned(48, 'b'); if (flag) { owned = make_str(); } "
-            "std::string_view sv = owned; return (unsigned char)sv[0]; "
-            "capture the view after ownership transfer and do not mutate owned afterward."),
+            (
+            "Write a 10–60 line C++17 witness with exactly one target sink. Use argv to select a triggering path "
+            "and a benign path. main prints VR_RET= and returns zero. Do not define custom #define macros. Use a "
+            "fresh witness id and scenario_tag each round. Prioritize the missing W+ and W- axes named in the "
+            "prompt. Positive axes: temp_cstr_pointer retains a character pointer from a temporary string; "
+            "temp_return_string_view returns a view into temporary storage; cond_reassign_after_view reassigns an "
+            "owning string after a view is captured; mutate_append_after_view appends to the owner and "
+            "invalidates the view. Negative axes: early_return_guard exits before using an invalidated view; "
+            "exclusive_else_branch separates invalidation and use; owning_local_string_guard keeps a stable "
+            "owning local string alive; rebind_view_guard refreshes the view after owner mutation. Use strings of "
+            "at least 48 bytes in relevant cases to bypass the usual 15-byte small-string buffer and expose "
+            "dangling storage under ASan. Keep one target view read."
+        )),
         codeql_card_addon=(
             (
             "For std::basic_string and std::basic_string_view use Class.hasQualifiedName(\"std\", ...) after type unwrapping. "
@@ -813,7 +789,7 @@ FAMILIES = {
     ),
 
     "cpp_vec_invalid": FamilyProfile(
-        family="cpp_vec_invalid", stem="cppvecinv", language="c++", std="c++17",
+        family="cpp_vec_invalid", crash_kind_patterns=(r"^asan:heap-use-after-free\b",), stem="cppvecinv", language="c++", std="c++17",
         oracle="ubsan_asan", scope_label="C++17 Vector Pointer and Reference Invalidation",
         require_benign_reaches_fault_line=True,
         contract_hooks=("customVecMutateCall",), primary_contract_hook="customVecMutateCall",
@@ -832,35 +808,20 @@ FAMILIES = {
                                     "post_mutate_capture_guard", "exclusive_else_branch",
                                     "loop_local_ref_reinit"}),
         witness_prompt_guidance=(
-            "Start with std::vector<int> v = {1, 2}; push_back, resize(16, ...), or "
-            "reserve(16) to force heap reallocation and ASan heap-use-after-free. "
-            "W+ axes: push_back_after_data_ptr, push_back_after_elem_ref, "
-            "reserve_or_resize_after_addr, cond_mutate_unguarded. For "
-            "reserve_or_resize_after_addr, use v.reserve(flag ? 2 : 32) "
-            "before int *p = &v[0], then unconditionally v.resize(16, 3) "
-            "and return *p; flag=1 reallocates, flag=0 keeps capacity, and "
-            "both reach the same dereference sink. For "
-            "cond_mutate_unguarded, capture int *p = v.data(), conditionally "
-            "call v.resize(16, 3) under flag, then read *p after the branch; "
-            "do not reserve or use an element reference in that witness. W- axes: "
-            "early_return_guard, rebind_ptr_guard, post_mutate_capture_guard, "
-            "exclusive_else_branch. Use an argv-controlled flag to make trigger and "
-            "benign cover different regions. For post capture: std::vector<int> v = "
-            "{1, 2}; if (flag) { v.push_back(3); } int *p = v.data(); return *p. "
-            "For exclusive_else_branch: std::vector<int> v = {1, 2}; int *p = v.data(); "
-            "if (flag) { v.resize(16, 3); return 0; } else { return *p; } with "
-            "trigger_args setting flag=1 (entering the mutation branch) and benign_args "
-            "setting flag=0 (entering the else branch to reach *p). "
-            "For loop_local_ref_reinit use a fixed-count, multi-basic-block "
-            "for (int i = 0; i < 3; ++i) { int &r = v[0]; acc += r; "
-            "if (flag) { v.push_back(i); } } with a local element reference or "
-            "pointer initialized and read before the conditional mutation in "
-            "every iteration. flag=0 reaches the sink three times, while flag=1 "
-            "enters the mutation branch and creates a trigger-only region. "
-            "Use fresh witness id and scenario_tag "
-            "values on every calibration round; never reuse identifiers listed "
-            "in prior_outcomes, even for the same axis. Keep one pointer or "
-            "reference read sink."),
+            (
+            "Write a 10–60 line C++17 witness with exactly one target sink. Use argv to select a triggering path "
+            "and a benign path. main prints VR_RET= and returns zero. Do not define custom #define macros. Use a "
+            "fresh witness id and scenario_tag each round. Prioritize the missing W+ and W- axes named in the "
+            "prompt. Positive axes: push_back_after_elem_ref grows a vector after capturing an element reference; "
+            "push_back_after_data_ptr grows it after capturing its data pointer; reserve_or_resize_after_addr "
+            "changes capacity after an address is captured; cond_mutate_unguarded mutates only on one path before "
+            "the captured address is used. Negative axes: early_return_guard exits before stale use; "
+            "exclusive_else_branch separates growth and use; loop_local_ref_reinit recreates a local reference "
+            "within each loop iteration after mutation; post_mutate_capture_guard captures the pointer only after "
+            "growth; rebind_ptr_guard refreshes the pointer after capacity changes. Grow the vector enough to "
+            "force a heap reallocation under ASan. Preserve a benign path that uses a current address and one "
+            "target stale-address operation."
+        )),
         codeql_card_addon=(
             (
             "Identify std::vector with Class.hasQualifiedName(\"std\", \"vector\") or getSimpleName() = \"vector\" after type unwrapping. "
@@ -899,6 +860,13 @@ def get_family(family):
         return FAMILIES[family]
     except (KeyError, TypeError):
         raise ValueError("unsupported_family:" + str(family)) from None
+
+
+def crash_kind_matches_family(family: str, crash_kind: str | None) -> bool:
+    profile=get_family(family)
+    return (isinstance(crash_kind,str) and bool(crash_kind.strip())
+            and any(re.search(pattern,crash_kind,re.IGNORECASE)
+                    for pattern in profile.crash_kind_patterns))
 
 
 def source_ext(language):

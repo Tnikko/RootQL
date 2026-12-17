@@ -5,6 +5,7 @@ import os
 import re
 from pathlib import Path
 from varyroot_v2.core.families import get_family
+from varyroot_v2.stage_b.blind_eval import blind_evaluate_hypothesis
 
 def _normalized_hash(source):
     without_comments=re.sub(r"/\*[\s\S]*?\*/|//[^\n]*","",source)
@@ -17,15 +18,25 @@ def generate_and_preregister(client, round_no, out, versions, alive, seed, seen_
     profile=get_family(seed.get("family","npd"))
     mode="disambiguate" if len(alive)>=2 else "stress_survivor"
     active=[v for v in versions if v["id"] in alive]
-    prompt_active=[{"id":v["id"],"scope":v["scope"],"clauses":v["clauses"]} for v in active]
+    prompt_active=[]
+    for version in active:
+        item={"id":version["id"],"scope":version["scope"],"clauses":version["clauses"]}
+        for field in ("distinguishing_scenario","initial_prediction"):
+            if field in version:
+                item[field]=version[field]
+        prompt_active.append(item)
+    scenario_instruction=("For round 1 disambiguation, include at least one witness specifically "
+                          "testing the registered distinguishing_scenario to separate the competing hypotheses. "
+                          if round_no==1 and mode=="disambiguate" and
+                          any("distinguishing_scenario" in v for v in active) else "")
     prompt=(f"Return one JSON object with witnesses: 2 to 4 minimal 10-60-line {profile.std.upper()} programs. "
-            "Each witness needs id, scenario_tag, source, execution, predictions, model_hints. "
+            "Each witness needs id, scenario_tag, source, execution, model_hints. "
             "The source must define a unique case_<id> function and a main printing VR_RET=<val>. "
             "execution: {mode: argv, trigger_args: array of strings, benign_args: nonempty array of string arrays, "
             "target_op: case_<id>, oracle: "+profile.oracle+"}. Reserve lifecycle_sequence only as schema, do not generate it. "
             "Always set benign_args to execute the target sink safely and trigger_args to execute the guard/mutation/fault branch (if prior_outcomes shows benign_did_not_reach_sink or benign_failed_or_crashed, swap trigger_args and benign_args). "
-            "Each prediction contains hypothesis_id, cited_clause_id from that hypothesis's clauses, and verdict vulnerable or safe. Cover every active hypothesis. Do not output any hash or checksum; Python binds predictions to frozen versions. "
-            "In disambiguate mode make at least one witness with opposing predictions, and make sure that disambiguating witness follows a provable W+ or W- axis (avoid unprovable no-op/unguarded shapes that evaluate to undetermined and cannot falsify any hypothesis). "
+            "Do not output predictions, hashes, or checksums; each hypothesis is evaluated independently after witness validation. "
+            "In disambiguate mode make at least one witness that separates the competing hypotheses, and make sure that disambiguating witness follows a provable W+ or W- axis (avoid unprovable no-op/unguarded shapes that evaluate to undetermined and cannot falsify any hypothesis). "
             "Prioritize still-missing axes in covered_axes.missing_for_w_pos and missing_for_w_neg before repeating covered axes. "
             +profile.witness_prompt_guidance+
             "Avoid repeating duplicate_ast and outside_narrow_whitelist patterns from prior_outcomes. "
@@ -34,6 +45,7 @@ def generate_and_preregister(client, round_no, out, versions, alive, seed, seen_
             "After printing VR_RET=<val>, main must return 0 (never return a non-zero value from case_<id>). "
             "Model hints about sink expression or guards are untrusted. "
             "Use only these synthetic source fragments and hypotheses; do not claim to have run the programs. "
+            +scenario_instruction+
             "Mode: "+mode+"; active="+_canonical(prompt_active)+
             "; covered_axes="+_canonical(covered_axes or {})+
             "; previous_validation_error="+diagnostic+
@@ -48,7 +60,6 @@ def generate_and_preregister(client, round_no, out, versions, alive, seed, seen_
     local_tags=set()
     local_hashes=set()
     local_ids=set()
-    opposed=False
     for item in items:
         if not isinstance(item,dict):
             raise ValueError("invalid_witness")
@@ -78,34 +89,24 @@ def generate_and_preregister(client, round_no, out, versions, alive, seed, seen_
             raise ValueError("invalid_execution")
         if execution["mode"]=="lifecycle_sequence" and not isinstance(execution.get("steps"),list):
             raise ValueError("invalid_execution")
-        predictions=item.get("predictions")
-        if not isinstance(predictions,list) or any(not isinstance(p,dict) for p in predictions):
-            raise ValueError("invalid_predictions")
-        if {p.get("hypothesis_id") for p in predictions}!=alive or len(predictions)!=len(alive):
-            raise ValueError(f"incomplete_predictions:expected={sorted(alive)}:got={[p.get('hypothesis_id') for p in predictions]}")
-        verdicts=set()
-        bound_predictions=[]
-        by_id={v["id"]:v for v in active}
-        for prediction in predictions:
-            version=by_id[prediction["hypothesis_id"]]
-            verdict=prediction.get("verdict")
-            if verdict not in {"vulnerable","safe"}:
-                raise ValueError(f"invalid_verdict:{verdict}")
-            clause_id=prediction.get("cited_clause_id")
-            if clause_id not in {c["clause_id"] for c in version["clauses"]}:
-                raise ValueError(f"invalid_clause_id:{clause_id}")
-            supplied_hash=prediction.get("hypothesis_sha256")
-            if supplied_hash is not None and supplied_hash!=version["sha256"]:
-                raise ValueError("invalid_hypothesis_sha256")
-            bound_predictions.append({**prediction,"hypothesis_sha256":version["sha256"]})
-            verdicts.add(verdict)
-        opposed |= len(verdicts)>=2
         candidate.append({"id":ident,"scenario_tag":tag,"source":source,
                           "source_text_sha256":text_hash,"execution":execution,
-                          "predictions":bound_predictions,"model_hints":item.get("model_hints",{})})
+                          "model_hints":item.get("model_hints",{})})
         local_tags.add(tag)
         local_hashes.add(text_hash)
         local_ids.add(ident)
+    opposed=False
+    for witness in candidate:
+        bound_predictions=[]
+        verdicts=set()
+        for version in active:
+            prediction=blind_evaluate_hypothesis(
+                client,version,witness["source"],target_function=witness["execution"]["target_op"],
+                max_tokens=min(max_tokens,4096))
+            bound_predictions.append(prediction)
+            verdicts.add(prediction["verdict"])
+        witness["predictions"]=bound_predictions
+        opposed |= len(verdicts)>=2
     if mode=="disambiguate" and not opposed:
         raise ValueError("no_opposing_prediction")
     prereg={"round":round_no,"mode":mode,"witnesses":candidate}

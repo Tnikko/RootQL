@@ -6,7 +6,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from varyroot_v2.core.config import CLANG, CLANGXX, TMP_ROOT
 from varyroot_v2.core.sandbox import compile_sanitizer, dump_ast_json
-from varyroot_v2.core.families import FAMILIES
 
 def _walk(node):
     if isinstance(node, dict):
@@ -64,7 +63,16 @@ def assemble(seed, response):
 def _ast(source, language, std, path):
     return dump_ast_json(path, language=language, std=std)
 
-def check_harness(pair, seed):
+def check_harness(pair, seed, *, sanitizer_flags=None, std=None):
+    if std is None:
+        std = seed["meta"].get("std") or ("c++17" if seed["language"] == "c++" else "c11")
+    if sanitizer_flags is None:
+        family = seed["meta"].get("family")
+        if family:
+            from varyroot_v2.core.families import FAMILIES
+            sanitizer_flags = getattr(FAMILIES.get(family), "sanitizer_flags", ("-fsanitize=address,undefined",))
+        else:
+            sanitizer_flags = ("-fsanitize=address,undefined",)
     TMP_ROOT.mkdir(exist_ok=True)
     ext = ".cpp" if seed["language"] == "c++" else ".c"
     with TemporaryDirectory(dir=TMP_ROOT) as directory:
@@ -73,10 +81,8 @@ def check_harness(pair, seed):
             path = directory/("harness_"+side+ext)
             path.write_text(pair[side])
             compile_sanitizer(path, directory/("harness_"+side+".bin"),
-                              language=seed["language"], std=seed["meta"].get("std","c11"),
-                              sanitizer_flags=getattr(FAMILIES.get(seed["meta"].get("family")),
-                                                      "sanitizer_flags",("-fsanitize=address,undefined",)))
-            tree = _ast(pair[side], seed["language"], seed["meta"].get("std","c11"), path)
+                              language=seed["language"], std=std, sanitizer_flags=sanitizer_flags)
+            tree = _ast(pair[side], seed["language"], std, path)
             defs = [n for n in _walk(tree) if n.get("kind") in ("FunctionDecl","CXXMethodDecl","CXXConstructorDecl","CXXDestructorDecl")
                     and n.get("name") == pair["target"]
                     and any(x.get("kind")=="CompoundStmt" for x in n.get("inner",[]))]

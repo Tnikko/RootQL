@@ -51,6 +51,49 @@ def _root(node):
     return _ref(node)
 
 
+
+def _is_null_expr(node):
+    atom = _atom(node)
+    return (atom.get("kind") == "GNUNullExpr"
+            or (atom.get("kind") == "IntegerLiteral" and atom.get("value") == "0"))
+
+
+def _null_cond(node, var, *, exit_guard):
+    atom = _atom(node)
+    if atom.get("kind") == "UnaryOperator" and atom.get("opcode") == "!":
+        return bool(atom.get("inner") and
+                    _null_cond(atom["inner"][0], var, exit_guard=not exit_guard))
+    if _ref(atom) == var:
+        return not exit_guard
+    if atom.get("kind") != "BinaryOperator" or len(atom.get("inner", [])) != 2:
+        return False
+    op = atom.get("opcode")
+    if op not in {"==", "!="}:
+        return False
+    left, right = atom["inner"]
+    compares_null = ((_ref(left) == var and _is_null_expr(right))
+                     or (_ref(right) == var and _is_null_expr(left)))
+    return compares_null and ((op == "==") == exit_guard)
+
+
+def _writes_var(nodes, var):
+    for stmt in nodes:
+        for node in _walk(stmt):
+            kind, op = node.get("kind"), node.get("opcode")
+            if kind in {"BinaryOperator", "CompoundAssignOperator"} and op in ASSIGNMENTS:
+                children = node.get("inner", [])
+                if children and _ref(children[0]) == var:
+                    return True
+            if kind == "UnaryOperator" and op in {"++", "--"}:
+                if any(_ref(child) == var for child in node.get("inner", [])):
+                    return True
+    return False
+
+
+def _has_label(nodes):
+    return any(node.get("kind") == "LabelStmt" for stmt in nodes for node in _walk(stmt))
+
+
 def _call_name(node):
     if node.get("kind") != "CallExpr" or not node.get("inner"):
         return None
@@ -314,13 +357,37 @@ def _static_proof(fn, sink, source, language, tree=None):
     holder = next((i for i, stmt in enumerate(statements) if _contains(stmt, sink)), None)
     if holder is None:
         return bad
-    if ((decl.get("init") is not None and decl.get("inner")
-         and _valid_rhs(decl["inner"][0], var, uninit))
-        or decl.get("storageClass") == "static"):
-        if _no_bad_writes(fn, var, uninit):
-            return "narrow_ast_init_to_null_and_guard"
-        if _assigned_copy_in_branch(fn, statements, holder, var, decls, uninit):
+    if var not in uninit:
+        initialized_to_null=("*" in decl.get("type", {}).get("qualType", "")
+                             and ((decl.get("init") is not None and decl.get("inner")
+                                   and _is_null_expr(decl["inner"][0]))
+                                  or (decl.get("storageClass") == "static"
+                                      and (decl.get("init") is None or
+                                           (decl.get("inner") and _is_null_expr(decl["inner"][0]))))))
+        if initialized_to_null and _no_bad_writes(fn, var, uninit):
+            for i, stmt in enumerate(statements[:holder]):
+                children=stmt.get("inner", [])
+                if (stmt.get("kind") == "IfStmt" and len(children) == 2
+                    and _null_cond(children[0], var, exit_guard=True)
+                    and (_returning(children[1]) or _goto_after(children[1], statements, holder))
+                    and not _writes_var(statements[i+1:holder+1], var)
+                    and not _has_label(statements[i+1:holder+1])):
+                    return "narrow_ast_init_to_null_and_guard"
+            holder_stmt=statements[holder]
+            children=holder_stmt.get("inner", [])
+            if (holder_stmt.get("kind") == "IfStmt" and len(children) >= 2
+                and _null_cond(children[0], var, exit_guard=False)
+                and _contains(children[1], sink)
+                and (len(children) == 2 or not _contains(children[2], sink))
+                and not _writes_var([children[1]], var)
+                and not _has_label([children[1]])):
+                return "narrow_ast_init_to_null_and_guard"
+        if (((decl.get("init") is not None and decl.get("inner")
+              and _valid_rhs(decl["inner"][0], var, uninit))
+             or decl.get("storageClass") == "static")
+            and _assigned_copy_in_branch(fn, statements, holder, var, decls, uninit)):
             return "narrow_ast_assigned_copy_in_branch"
+        return bad
     if _no_bad_writes(fn, var, uninit):
         for i, stmt in enumerate(statements[:holder]):
             if stmt.get("kind") != "IfStmt" or len(stmt.get("inner", [])) < 2:
@@ -378,6 +445,10 @@ def _axis(fn, proof, sinks=None):
     expr = _ptr_expr(fn, sink)
     if expr is None:
         return "unclassified"
+    var = _root(expr)
+    uninit = _uninit(_decls(fn))
+    if var not in uninit:
+        return "unclassified"
     if _atom(expr).get("kind") == "MemberExpr":
         return "uninit_struct_ptr_field"
     name = _call_name(sink)
@@ -385,10 +456,8 @@ def _axis(fn, proof, sinks=None):
         return "uninit_ptr_free"
     if sink.get("kind") == "CallExpr" and name in LIB_DEREF_ARGS:
         return "uninit_ptr_lib_arg"
-    var = _root(expr)
     statements = _body(fn)
     holder = next((i for i, stmt in enumerate(statements) if _contains(stmt, sink)), 0)
-    uninit = _uninit(_decls(fn))
     for stmt in statements[:holder]:
         if stmt.get("kind") != "IfStmt" or len(stmt.get("inner", [])) < 3:
             continue

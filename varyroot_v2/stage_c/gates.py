@@ -197,7 +197,7 @@ def _alerts(rows, relpath, function, spans=None):
     return selected
 
 
-def check_training_rows(mode, rows, context):
+def check_training_rows(mode, rows, context, *, check_w_neg=True):
     if mode=="qstar_calibrated":
         missing=[]
         false_neg=[]
@@ -206,10 +206,11 @@ def check_training_rows(mode, rows, context):
             if not _alerts(rows,context["witness_relpath"][ident],
                            observation["target_function"],observation["target_sink_spans"]):
                 missing.append(ident)
-        for ident in context["w_neg_ids"]:
-            observation=context["by_id"][ident]
-            if _alerts(rows,context["witness_relpath"][ident],observation["target_function"]):
-                false_neg.append(ident)
+        if check_w_neg:
+            for ident in context["w_neg_ids"]:
+                observation=context["by_id"][ident]
+                if _alerts(rows,context["witness_relpath"][ident],observation["target_function"]):
+                    false_neg.append(ident)
         parts=[]
         if missing:
             parts.append("missing_w_pos:"+",".join(missing))
@@ -301,80 +302,112 @@ def _candidate_cell(mode,qll,scaffold,db,*,forbidden_literals=()):
 
 
 def _probe_contract(roles,overlay,probe):
+    base_hooks=probe.get("base_overlay_hooks") or {}
+    if probe["overlay_hook"] in base_hooks:
+        raise ValueError("overlapping_probe_base_hook")
     lines=["import cpp",""]
     for role in roles:
-        body=probe["overlay_body"] if overlay and role==probe["overlay_hook"] else "none()"
+        body=(probe["overlay_body"] if overlay and role==probe["overlay_hook"] else
+              base_hooks.get(role,"none()"))
         lines.append(f"predicate {role}({HOOK_SIGNATURES[role]}) {{ {body} }}")
     return "\n".join(lines)+"\n"
 
 
 def _probe_delta(qll,scaffold):
-    probe=scaffold["probe_spec"] if "probe_spec" in scaffold else FAMILIES["npd"].probe_spec
-    if probe is None:
+    if "probe_specs" in scaffold:
+        probes=list(scaffold["probe_specs"])
+    elif "probe_spec" in scaffold:
+        probes=[scaffold["probe_spec"]] if scaffold["probe_spec"] is not None else []
+    else:
+        probes=[FAMILIES["npd"].probe_spec]
+    if not probes:
         return None
     ext=source_ext(scaffold.get("language","c"))
-    filename="vr_probe"+ext
-    source=probe["source"]
-    sink_line=probe["sink_line"]
-    sink_text=probe["sink_text"]
-    line=source.splitlines()[sink_line-1]
-    col=line.index(sink_text)+1
-    span={"begin":[sink_line,col],"end":[sink_line,col+len(sink_text)-1]}
+    results=[]
     TMP_ROOT.mkdir(exist_ok=True)
     with TemporaryDirectory(dir=TMP_ROOT) as temp:
         work=Path(temp)
-        src_dir=work/"source"
-        src_dir.mkdir()
-        (src_dir/filename).write_text(source)
-        db=codeql.create_database(src_dir,[filename],work/"db_probe",
-                                  language=scaffold.get("language","c"),
-                                  std=scaffold.get("std","c11"))
-        found={}
-        overlay_fn_alerts=0
-        overlay_gaps=0
-        for label,overlay in (("probe_zero",False),("probe_overlay",True)):
-            cell=work/label
-            pack=cell/"pack"
-            pack.mkdir(parents=True)
-            stem=scaffold["stem"]
-            for name in ("qlpack.yml",f"generic_{stem}_qstar.ql"):
-                shutil.copy2(scaffold["root"]/name,pack/name)
-            (pack/f"generic_{stem}_qstar_lib.qll").write_text(qll)
-            (pack/f"generic_{stem}_contract.qll").write_text(
-                _probe_contract(scaffold["contract_roles"],overlay,probe))
-            kw={"timeout":120} if scaffold.get("language")=="c++" else {}
-            _,rows=_compile_and_run(pack,pack/f"generic_{stem}_qstar.ql",db,cell/"logs",**kw)
-            allowed_slots=scaffold.get("declared_slots",DECLARED_SLOTS)
-            if any(row["slot"] not in allowed_slots for row in rows):
-                raise GateError("undeclared_slot")
-            found[label]=_alerts(rows,filename,probe["entry_fn"],[span])
-            if overlay:
-                overlay_fn_alerts=len(_alerts(rows,filename,probe["entry_fn"]))
-                overlay_gaps=sum(1 for r in rows if r["kind"]=="gap" and
-                                 r["path"]==filename and r["function"]==probe["entry_fn"])
-        key=lambda row:(row["path"],row["sl"],row["sc"],row["el"],row["ec"],
-                        row["source_call"],row["slot"])
-        zero={key(r) for r in found["probe_zero"]}
-        added=[r for r in found["probe_overlay"] if key(r) not in zero]
-        if not added or not any(r["slot"] in scaffold.get("contract_slots",CONTRACT_SLOTS) for r in added):
-            expected_slots=",".join(sorted(scaffold.get("contract_slots",CONTRACT_SLOTS)))
-            overlay_slots=",".join(sorted({r.get("slot") or "?" for r in found["probe_overlay"]})) or "none"
-            raise GateError(
-                f"contract_probe_no_increment;expected_slots={expected_slots}"
-                f";zero_alerts={len(found['probe_zero'])}"
-                f";overlay_alerts={len(found['probe_overlay'])}"
-                f";overlay_slots={overlay_slots}"
-                f";overlay_fn_alerts={overlay_fn_alerts}"
-                f";overlay_gaps={overlay_gaps}"
-                " (Gate 5 requires alert(source,sink), not gap, on expected_slots when the imported contract hook matches, with zero_alerts=0 when hooks are none())"
-            )
-        if found["probe_zero"]:
-            raise GateError("contract_probe_nonzero_baseline")
-        return {"zero_alerts":len(found["probe_zero"]),
-                "overlay_alerts":len(found["probe_overlay"]),"delta":len(added)}
+        for idx,probe in enumerate(probes):
+            probe_mode=probe.get("probe_mode","add")
+            if probe_mode not in {"add","suppress"}:
+                raise ValueError("invalid_probe_mode")
+            probe_work=work/f"probe_{idx}"
+            src_dir=probe_work/"source"
+            src_dir.mkdir(parents=True)
+            filename="vr_probe"+ext
+            source=probe["source"]
+            sink_line=probe["sink_line"]
+            sink_text=probe["sink_text"]
+            line=source.splitlines()[sink_line-1]
+            col=line.index(sink_text)+1
+            span={"begin":[sink_line,col],"end":[sink_line,col+len(sink_text)-1]}
+            (src_dir/filename).write_text(source)
+            db=codeql.create_database(src_dir,[filename],probe_work/"db_probe",
+                                      language=scaffold.get("language","c"),
+                                      std=scaffold.get("std","c11"))
+            found={}
+            overlay_fn_alerts=0
+            overlay_gaps=0
+            for label,overlay in (("probe_zero",False),("probe_overlay",True)):
+                cell=probe_work/label
+                pack=cell/"pack"
+                pack.mkdir(parents=True)
+                stem=scaffold["stem"]
+                for name in ("qlpack.yml",f"generic_{stem}_qstar.ql"):
+                    shutil.copy2(scaffold["root"]/name,pack/name)
+                (pack/f"generic_{stem}_qstar_lib.qll").write_text(qll)
+                (pack/f"generic_{stem}_contract.qll").write_text(
+                    _probe_contract(scaffold["contract_roles"],overlay,probe))
+                kw={"timeout":120} if scaffold.get("language")=="c++" else {}
+                _,rows=_compile_and_run(pack,pack/f"generic_{stem}_qstar.ql",db,cell/"logs",**kw)
+                allowed_slots=scaffold.get("declared_slots",DECLARED_SLOTS)
+                if any(row["slot"] not in allowed_slots for row in rows):
+                    raise GateError("undeclared_slot")
+                found[label]=_alerts(rows,filename,probe["entry_fn"],[span])
+                if overlay:
+                    overlay_fn_alerts=len(_alerts(rows,filename,probe["entry_fn"]))
+                    overlay_gaps=sum(1 for r in rows if r["kind"]=="gap" and
+                                     r["path"]==filename and r["function"]==probe["entry_fn"])
+            zero=found["probe_zero"]
+            overlay=found["probe_overlay"]
+            contract_slots=scaffold.get("contract_slots",CONTRACT_SLOTS)
+            if probe_mode=="add":
+                key=lambda row:(row["path"],row["sl"],row["sc"],row["el"],row["ec"],
+                                row["source_call"],row["slot"])
+                zero_keys={key(r) for r in zero}
+                added=[r for r in overlay if key(r) not in zero_keys]
+                if not added or not any(r["slot"] in contract_slots for r in added):
+                    expected_slots=",".join(sorted(contract_slots))
+                    overlay_slots=",".join(sorted({r.get("slot") or "?" for r in overlay})) or "none"
+                    raise GateError(
+                        f"contract_probe_no_increment;expected_slots={expected_slots}"
+                        f";zero_alerts={len(zero)}"
+                        f";overlay_alerts={len(overlay)}"
+                        f";overlay_slots={overlay_slots}"
+                        f";overlay_fn_alerts={overlay_fn_alerts}"
+                        f";overlay_gaps={overlay_gaps}"
+                        " (Gate 5 requires alert(source,sink), not gap, on expected_slots when the imported contract hook matches, with zero_alerts=0 when hooks are none())"
+                    )
+                if zero:
+                    raise GateError("contract_probe_nonzero_baseline")
+                delta=len(added)
+            else:
+                if not zero or not any(r["slot"] in contract_slots for r in zero):
+                    raise GateError(f"contract_probe_suppress_zero_baseline;zero_alerts={len(zero)};overlay_alerts={len(overlay)}")
+                if overlay:
+                    raise GateError(f"contract_probe_suppress_failed;zero_alerts={len(zero)};overlay_alerts={len(overlay)}")
+                delta=len(zero)-len(overlay)
+            results.append({"overlay_hook":probe["overlay_hook"],"probe_mode":probe_mode,
+                            "zero_alerts":len(zero),"overlay_alerts":len(overlay),"delta":delta})
+    first=results[0]
+    summary={"zero_alerts":first["zero_alerts"],"overlay_alerts":first["overlay_alerts"],
+             "delta":first["delta"]}
+    if len(results)!=1 or first["probe_mode"]!="add":
+        summary["probes"]=results
+    return summary
 
 
-def run_gates(mode,qll,scaffold,context,*,gate5=True):
+def run_gates(mode,qll,scaffold,context,*,gate5=True,check_w_neg=True):
     if mode not in {"q0_baseline","qstar_calibrated"}:
         raise ValueError("invalid_gate_mode")
     stem=scaffold["stem"]
@@ -385,18 +418,19 @@ def run_gates(mode,qll,scaffold,context,*,gate5=True):
     for role in roles:
         if re.search(rf"\bpredicate\s+{re.escape(role)}\s*\(",plain):
             raise GateError(f"redefined_contract_hook:{role} (do not define {role} locally; call the imported predicate from generic_{stem}_contract)")
-    primary=scaffold.get("primary_contract_hook",
-                         "customNullableReturn" if "customNullableReturn" in roles else None)
-    if primary is not None and primary in roles and primary not in plain:
-        raise GateError("missing_contract_reference")
+    for role in roles:
+        if not re.search(rf"\b{re.escape(role)}\s*\(",plain):
+            raise GateError("missing_contract_reference:"+role)
     _check_antipatterns(qll,language=scaffold.get("language","c"))
     receipt,rows=_candidate_cell(mode,qll,scaffold,context["db_train"],
                                  forbidden_literals=context["forbidden_literals"])
     wall_limit=90.0 if scaffold.get("language")=="c++" else 15.0
-    if receipt["wall_seconds"]>=wall_limit or (receipt["memory_peak_bytes"] is not None
-                                           and receipt["memory_peak_bytes"]>=1024**3):
+    peak=receipt.get("memory_peak_bytes")
+    if peak is None:
+        raise GateError("infra_memory_unmeasured")
+    if receipt["wall_seconds"]>=wall_limit or peak>=1024**3:
         raise GateError("training_resource_limit")
-    check_training_rows(mode,rows,context)
+    check_training_rows(mode,rows,context,check_w_neg=check_w_neg)
     check_static_candidate(qll,context["forbidden_literals"])
     probe=_probe_delta(qll,scaffold) if mode=="qstar_calibrated" and gate5 else None
     return {"receipt":receipt,"rows":rows,"gate5_probe":probe}

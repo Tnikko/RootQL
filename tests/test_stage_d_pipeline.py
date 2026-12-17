@@ -338,3 +338,54 @@ def test_stage_d_language_filter_and_explicit_pack_key(tmp_path,monkeypatch):
     report=pipeline.run(packs_dir,db,tmp_path/"selected",use_overlay=False,
                         language="c",pack_key="cpp-pack")
     assert set(report["packs"])=={"cpp-pack"}
+
+
+@pytest.mark.parametrize("mode",["qstar_only","q0_only"])
+def test_stage_d_and_report_handle_single_track_packs_cleanly(tmp_path,monkeypatch,mode):
+    from varyroot_v2.stage_c.scaffold import render_scaffold
+    from varyroot_v2.stage_c.packager import freeze_pack
+    from varyroot_v2.stage_d import pipeline as stage_d
+    from varyroot_v2.stage_d import runner
+    from varyroot_v2.report import write_scan_reports
+    scaffold=render_scaffold(tmp_path/"scaffold",{"contract_roles":["customNullableReturn"]})
+    lib="import cpp\nimport generic_npd_contract\npredicate site(Expr a, Expr b, string s) { none() }\n"
+    packs=tmp_path/"packs"
+    freeze_pack(packs/"demo",{"bundle":{"seed_id":"w5"},
+        "calibration_bundle_sha256":"digest"},scaffold,
+        lib if mode=="q0_only" else None,
+        lib if mode=="qstar_only" else None,pack_key="demo",pack_mode=mode)
+    db=tmp_path/"db"
+    db.mkdir()
+    (db/"codeql-database.yml").write_text("db")
+    compiled=[]
+    def compile_stub(pack,queries,cache,logs):
+        compiled.append(Path(queries[0]).name)
+    def query_stub(*args,**kwargs):
+        row=dict.fromkeys(CSV_COLUMNS,"")
+        row.update(path="mini.c",sl="1",sc="1",el="1",ec="2",kind="alert",
+                   slot="contract_nullable_return",function="eval")
+        return {"wall_seconds":2.5,"memory_peak_bytes":1},[row]
+    monkeypatch.setattr(runner.codeql,"compile_pack",compile_stub)
+    monkeypatch.setattr(runner.codeql,"run_query",query_stub)
+    out=tmp_path/"out"
+    report=stage_d.run(packs,db,out,use_overlay=False)
+    item=report["packs"]["demo"]
+    assert item["pack_mode"]==mode and item["paired_eval_summary"] is None
+    present="q0" if mode=="q0_only" else "qstar"
+    absent="qstar" if present=="q0" else "q0"
+    assert item[present]["alert_count"]==1 and item[absent] is None
+    assert len(compiled)==1 and present in compiled[0]
+    assert (out/"demo"/(present+".csv")).is_file()
+    assert not (out/"demo"/(absent+".csv")).exists()
+    payload=write_scan_reports(report,out,packs_dir=packs)
+    assert payload["total_findings"]==1
+    assert (out/"findings.json").is_file() and (out/"summary.md").is_file()
+    assert "—" in (out/"summary.md").read_text()
+    baseline=tmp_path/"baseline.csv"
+    with baseline.open("w",newline="") as stream:
+        csv.writer(stream).writerow(CSV_COLUMNS)
+    with pytest.raises(ValueError,match="^baseline_requires_paired_pack$"):
+        stage_d.run(packs,db,tmp_path/"bad",use_overlay=False,baseline_csv=baseline)
+    with pytest.raises(ValueError,match="^baseline_requires_paired_pack$"):
+        stage_d.run(packs,db,tmp_path/"bad_missing",use_overlay=False,
+                    baseline_csv=tmp_path/"missing.csv")

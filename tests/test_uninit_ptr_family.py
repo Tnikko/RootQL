@@ -147,3 +147,37 @@ def test_assigned_copy_in_branch_top_level_tmp(tmp_path):
     body=("struct item a={7},b={9}; struct item *p=&a,*q=&b,*tmp;\n"
           "if(!flag){tmp=p; q=tmp;}\nreturn q->v;")
     assert _proof(tmp_path,body)=="narrow_ast_assigned_copy_in_branch"
+
+
+def test_uninit_ptr_init_to_null_without_guard_and_post_guard_renull_rejected(tmp_path):
+    for body in (
+        "struct item obj={7}; struct item *p=NULL; if(flag){p=&obj;} return p->v;",
+        "struct item obj={7}; static struct item *p; if(flag){p=&obj;} return p->v;",
+        "struct item obj={7}; struct item *p=NULL; if(flag){p=&obj;} if(!p){return -1;} p=NULL; return p->v;",
+        "struct item obj={7}; struct item *p=NULL; if(flag){goto skip;} if(!p){return -1;} skip: return p->v;",
+    ):
+        assert _proof(tmp_path, body) == "outside_narrow_whitelist", body
+    for body in (
+        "struct item obj={7}; struct item *p=NULL; if(flag){p=&obj;} if(!p){return -1;} return p->v;",
+        "struct item obj={7}; struct item *p=NULL; if(flag){p=&obj;} if(p){return p->v;} return -1;",
+    ):
+        assert _proof(tmp_path, body) == "narrow_ast_init_to_null_and_guard", body
+
+
+def test_uninit_ptr_positive_axis_requires_uninit_target_var(tmp_path):
+    proof = get_proof("uninit_ptr")
+    source = HEADER + "int target(int flag) { int *p=malloc(sizeof(int)); if(!p){return -1;} free(p); return 0; }\n"
+    path = tmp_path / "axis.c"; path.write_text(source)
+    fn = proof._function(dump_ast_json(path), "target")
+    free_sink = next(n for n in proof._walk(fn)
+                     if n.get("kind") == "CallExpr" and proof._call_name(n) == "free")
+    assert proof._axis(fn, "outside_narrow_whitelist", sinks=[free_sink]) == "unclassified"
+
+    source = (HEADER + "struct holder { struct item *ptr; };\n"
+              "int target(int flag) { struct holder h={0}; return h.ptr->v; }\n")
+    path.write_text(source)
+    fn = proof._function(dump_ast_json(path), "target")
+    field_sink = next(n for n in proof._walk(fn)
+                      if n.get("kind") == "MemberExpr" and n.get("name") == "v"
+                      and n.get("isArrow"))
+    assert proof._axis(fn, "outside_narrow_whitelist", sinks=[field_sink]) == "unclassified"

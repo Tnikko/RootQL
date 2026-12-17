@@ -123,6 +123,12 @@ class CandidateClient:
         self.calls=0
     def ask(self,messages,*,max_tokens):
         self.calls+=1
+        prompt=messages[0]["content"]
+        if "witnesses:" not in prompt:
+            clause_id=next(v["clauses"][0]["clause_id"] for v in self.versions
+                           if v["clauses"][0]["clause_id"] in prompt)
+            return {"cited_clause_id":clause_id,
+                    "verdict":"safe" if clause_id==self.versions[0]["clauses"][0]["clause_id"] else "vulnerable"}
         witnesses=[]
         for ident,guard in (("a",'if (!h) return -1;'),("b",'')):
             predictions=[{"hypothesis_id":v["id"],"hypothesis_sha256":v["sha256"],
@@ -219,7 +225,7 @@ def test_full_extinction_revision_and_postfreeze_stress(tmp_path,monkeypatch,fir
         expectation={"w1":"alert","w2":"quiet","w3":"alert","w4":"quiet"}[ident]
         axis={"w1":"direct_unguarded","w2":"early_return_guard",
               "w3":"non_exiting_check","w4":"dominating_outer_rebind"}[ident]
-        return {"witness_id":ident,"dynamic_verdict":"confirmed_trigger" if expectation=="alert" else "verified_guarded",
+        return {"witness_id":ident,"target_function":"case_"+ident,"dynamic_verdict":"confirmed_trigger" if expectation=="alert" else "verified_guarded",
                 "static_expectation":expectation,"proof_kind":"test_proof",
                 "mechanical_axis":axis,"counts_for_axis_gate":True}
     monkeypatch.setattr(module,"adjudicate",fake_adjudicate)
@@ -228,40 +234,37 @@ def test_full_extinction_revision_and_postfreeze_stress(tmp_path,monkeypatch,fir
             self.calls=0
             self.spent=0.0
             self.revision_prompts=[]
+            self.active=[]
         def ask(self,messages,*,max_tokens):
             self.calls+=1
             prompt=messages[0]["content"]
             if "Return JSON object with hypothesis:" in prompt:
                 self.revision_prompts.append(prompt)
-                evidence=json.loads(prompt.split("Local evidence=",1)[1].split(". JSON only.",1)[0])
-                predictions=[{"witness_id":e["witness_id"],"verdict":e["truth"]} for e in evidence]
-                if first_revision_invalid and len(self.revision_prompts)==1:
-                    predictions=[]
-                return {"hypothesis":{"id":"H_rev","scope":"C NPD",
-                        "clauses":[{"clause_id":"rev.c1","text":"Revised null guard rule"}],
-                        "predictions":predictions}}
-            active=json.loads(prompt.split("; active=",1)[1].split("; covered_axes=",1)[0])
-            round_two=len(active)==1
+                return {"hypothesis":{"scope":"" if first_revision_invalid and len(self.revision_prompts)==1 else "C NPD",
+                        "clauses":[{"clause_id":"rev.c1","text":"Revised null guard rule"}]}}
+            if "witnesses:" not in prompt:
+                clause_id=json.loads(prompt.split("; clauses=",1)[1].split("; source=",1)[0])[0]["clause_id"]
+                if clause_id=="rev.c1":
+                    verdict="safe" if "if (!h)" in prompt else "vulnerable"
+                else:
+                    verdict="safe" if clause_id==self.active[0]["clauses"][0]["clause_id"] else "vulnerable"
+                return {"cited_clause_id":clause_id,"verdict":verdict}
+            self.active=json.loads(prompt.split("; active=",1)[1].split("; covered_axes=",1)[0])
+            round_two=len(self.active)==1
             identifiers=("w3","w4") if round_two else ("w1","w2")
             witnesses=[]
             for ident in identifiers:
-                preds=[]
-                for i,v in enumerate(active):
-                    verdict=(("safe" if i==0 else "vulnerable") if ident in {"w1","w2"}
-                             else ("vulnerable" if ident=="w3" else "safe"))
-                    preds.append({"hypothesis_id":v["id"],
-                                  "cited_clause_id":v["clauses"][0]["clause_id"],"verdict":verdict})
                 witnesses.append({"id":ident,"scenario_tag":"scenario_"+ident,
                                   "source":source('if (!h) return -1;' if ident in {"w2","w4"} else "",ident),
                                   "execution":{**EXEC,"target_op":"case_"+ident},
-                                  "predictions":preds,"model_hints":{}})
+                                  "model_hints":{}})
             return {"witnesses":witnesses}
     client=Client()
     result=module.run(source_dir/"seed_bundle.json",tmp_path/"b",client,max_rounds=2,max_tokens=1024)
     if first_revision_invalid:
         assert len(client.revision_prompts)==2
-        assert "previous_error=revision_replay_failed:missing=" in client.revision_prompts[1]
-    assert result["status"]=="calibrated"
+        assert "previous_error=invalid_revision:scope_must_be_nonempty_string" in client.revision_prompts[1]
+    assert result["status"]=="calibrated", (result["diagnostic"], result["hypotheses_and_predictions"]["rounds"], result["hypotheses_and_predictions"]["falsification_log"])
     assert result["hypotheses_and_predictions"]["alive_ids"]==["H_rev@v1"]
     assert len(result["hypotheses_and_predictions"]["falsification_log"])==2
     assert result["hypotheses_and_predictions"]["rounds"][1]["mode"]=="stress_survivor"
@@ -277,6 +280,8 @@ def test_prereg_rejects_duplicate_witness_ids(tmp_path):
     original=client.ask
     def duplicate(*args,**kwargs):
         answer=original(*args,**kwargs)
+        if "witnesses" not in answer:
+            return answer
         answer["witnesses"][1]["id"]="a"
         answer["witnesses"][1]["source"]=source("", "a")
         answer["witnesses"][1]["execution"]["target_op"]="case_a"
@@ -360,6 +365,8 @@ def test_prereg_defers_preprocessing_to_clang(tmp_path):
     original=client.ask
     def with_directive(*args,**kwargs):
         answer=original(*args,**kwargs)
+        if "witnesses" not in answer:
+            return answer
         answer["witnesses"][0]["source"]='#include "local.h"\n'+answer["witnesses"][0]["source"]
         return answer
     client.ask=with_directive
@@ -393,39 +400,38 @@ def test_prediction_hash_is_injected_by_python(tmp_path):
     client=CandidateClient(vs)
     original=client.ask
     prompts=[]
-    def without_hash(*args,**kwargs):
+    def record(*args,**kwargs):
         prompts.append(args[0][0]["content"])
-        answer=original(*args,**kwargs)
-        for witness in answer["witnesses"]:
-            for prediction in witness["predictions"]:
-                prediction.pop("hypothesis_sha256")
-        return answer
-    client.ask=without_hash
+        return original(*args,**kwargs)
+    client.ask=record
     prereg=generate_and_preregister(client,1,tmp_path,vs,{v["id"] for v in vs},
                                     {"assumptions":[],"harness_before":"","harness_after":""},
                                     set(),set(),1024)
     for witness in prereg["witnesses"]:
         for prediction in witness["predictions"]:
             assert prediction["hypothesis_sha256"]==next(v["sha256"] for v in vs if v["id"]==prediction["hypothesis_id"])
-    assert all(v["sha256"] not in prompts[0] for v in vs)
+    assert all(v["sha256"] not in prompt for prompt in prompts for v in vs)
     assert "hypothesis_sha256" not in prompts[0]
+    assert len(prompts)==5
 
-def test_prediction_error_codes_are_precise(tmp_path):
-    vs=versions()
-    for field,value,expected in (("verdict","maybe","invalid_verdict"),
-                                  ("cited_clause_id","missing","invalid_clause_id:missing"),
-                                  ("hypothesis_sha256","wrong","invalid_hypothesis_sha256")):
-        client=CandidateClient(vs)
-        original=client.ask
-        def bad(*args,**kwargs):
-            answer=original(*args,**kwargs)
-            answer["witnesses"][0]["predictions"][0][field]=value
-            return answer
-        client.ask=bad
-        with pytest.raises(ValueError,match=expected):
-            generate_and_preregister(client,1,tmp_path,vs,{v["id"] for v in vs},
-                                     {"assumptions":[],"harness_before":"","harness_after":""},
-                                     set(),set(),1024)
+
+def test_prediction_error_codes_are_precise():
+    from varyroot_v2.stage_b.blind_eval import blind_evaluate_hypothesis
+    for answer,detail in (({"verdict":"maybe","cited_clause_id":"c1"},"invalid_verdict:maybe"),
+                          ({"verdict":"safe","cited_clause_id":"missing"},"invalid_clause_id:missing"),
+                          ([],"not_object")):
+        class Client:
+            def __init__(self):
+                self.messages=[]
+            def ask(self,messages,*,max_tokens):
+                self.messages.append(messages)
+                return answer
+        client=Client()
+        with pytest.raises(ValueError,match="blind_eval_failed:"+detail):
+            blind_evaluate_hypothesis(client,versions()[0],source("",ident="x"),
+                                      target_function="case_x")
+        assert len(client.messages)==2
+        assert detail in client.messages[1][-1]["content"]
 
 def test_non_exiting_check_axis(tmp_path):
     result=adjudicate_source(tmp_path,'if (!h) { log_err("bad"); }')
@@ -449,20 +455,23 @@ def test_format_failure_retries_same_round_with_diagnostic(tmp_path,monkeypatch)
     class RetryClient(CandidateClient):
         def __init__(self,versions):
             super().__init__(versions)
-            self.prompts=[]
+            self.proposal_prompts=[]
             self.spent=0.0
         def ask(self,messages,*,max_tokens):
-            self.prompts.append(messages[0]["content"])
+            prompt=messages[0]["content"]
             answer=super().ask(messages,max_tokens=max_tokens)
-            if self.calls==1:
-                answer["witnesses"][0]["predictions"][0]["verdict"]="maybe"
+            if "witnesses:" in prompt:
+                self.proposal_prompts.append(prompt)
+                if len(self.proposal_prompts)==1:
+                    answer["witnesses"][0]["id"]="Bad-ID"
             return answer
     client=RetryClient(vs)
     result=pipeline.run(tmp_path/"seed_bundle.json",tmp_path/"out",client,max_rounds=1,max_tokens=1024)
-    assert client.calls==2
-    assert "invalid_verdict" in client.prompts[1]
+    assert len(client.proposal_prompts)==2
+    assert "invalid_witness_id" in client.proposal_prompts[1]
     assert [r["round"] for r in result["hypotheses_and_predictions"]["rounds"]]==[1]
     assert (tmp_path/"out"/"round_1_prereg.json").is_file()
+
 
 def test_witness_line_count_boundaries(tmp_path):
     vs=versions()
@@ -471,6 +480,8 @@ def test_witness_line_count_boundaries(tmp_path):
     ten='#include <stdio.h>\nint case_a(void) {\n int *p = 0;\n if (!p) return -1;\n return *p;\n}\nint main(void) {\n printf("VR_RET=%d\\\\n",case_a());\n return 0;\n}\n'
     def boundary(*args,**kwargs):
         answer=original(*args,**kwargs)
+        if "witnesses" not in answer:
+            return answer
         answer["witnesses"][0]["source"]=ten
         other=answer["witnesses"][1]["source"]
         answer["witnesses"][1]["source"]="\n"*(60-len(other.splitlines()))+other
@@ -481,6 +492,8 @@ def test_witness_line_count_boundaries(tmp_path):
     assert [len(w["source"].splitlines()) for w in prereg["witnesses"]]==[10,60]
     def too_short(*args,**kwargs):
         answer=original(*args,**kwargs)
+        if "witnesses" not in answer:
+            return answer
         answer["witnesses"][0]["source"]="x\n"*9
         return answer
     client.ask=too_short
@@ -518,26 +531,32 @@ def test_pipeline_passes_separate_axis_catalog_and_prior_outcomes(tmp_path,monke
             self.calls=0
             self.spent=0.0
             self.prompts=[]
+            self.proposal_calls=0
+            self.blind_calls=0
+            self.active=[]
         def ask(self,messages,*,max_tokens):
             self.calls+=1
             prompt=messages[0]["content"]
+            if "witnesses:" not in prompt:
+                self.blind_calls+=1
+                clause_id=json.loads(prompt.split("; clauses=",1)[1].split("; source=",1)[0])[0]["clause_id"]
+                return {"cited_clause_id":clause_id,
+                        "verdict":"safe" if clause_id==self.active[0]["clauses"][0]["clause_id"] else "vulnerable"}
+            self.proposal_calls+=1
             self.prompts.append(prompt)
-            ids=[("a","b"),("a","e"),("c","d")][self.calls-1]
+            self.active=json.loads(prompt.split("; active=",1)[1].split("; covered_axes=",1)[0])
+            ids=[("a","b"),("a","e"),("c","d")][self.proposal_calls-1]
             witnesses=[]
             for ident in ids:
-                predictions=[{"hypothesis_id":v["id"],
-                              "cited_clause_id":v["clauses"][0]["clause_id"],
-                              "verdict":"safe" if i==0 else "vulnerable"}
-                             for i,v in enumerate(vs)]
-                witnesses.append({"id":ident,"scenario_tag":f"tag_{ident}_{self.calls}",
+                witnesses.append({"id":ident,"scenario_tag":f"tag_{ident}_{self.proposal_calls}",
                                   "source":source("",ident),
                                   "execution":{**EXEC,"target_op":"case_"+ident},
-                                  "predictions":predictions,"model_hints":{}})
+                                  "model_hints":{}})
             return {"witnesses":witnesses}
     client=Client()
     result=pipeline.run(tmp_path/"seed_bundle.json",tmp_path/"out",client,
                         max_rounds=2,max_tokens=1024)
-    assert client.calls==3
+    assert client.proposal_calls==3 and client.blind_calls==8
     axes=json.loads(client.prompts[0].split("; covered_axes=",1)[1]
                     .split("; previous_validation_error=",1)[0])
     assert axes["missing_for_w_pos"]==["alias_or_branch","conditional_rebind","non_exiting_check","nonnull_lib_sink"]
@@ -578,53 +597,59 @@ def test_revise_top_level_predictions_still_requires_exact_replay():
     from varyroot_v2.stage_b.calibrator import revise
     vs=versions()
     observations=[
-        {"witness_id":"p","static_expectation":"alert","mechanical_axis":"direct_unguarded"},
-        {"witness_id":"n","static_expectation":"quiet","mechanical_axis":"early_return_guard"}]
-    good=[{"witness_id":"p","verdict":"vulnerable"},
-          {"witness_id":"n","verdict":"safe"}]
+        {"witness_id":"p","static_expectation":"alert","mechanical_axis":"direct_unguarded","target_function":"case_p"},
+        {"witness_id":"n","static_expectation":"quiet","mechanical_axis":"early_return_guard","target_function":"case_n"}]
+    sources={"p":"int case_p(void) { return 1; }","n":"int case_n(void) { return 0; }"}
     class Client:
-        def __init__(self,predictions):
-            self.predictions=predictions
-            self.prompt=""
+        def __init__(self,wrong=False):
+            self.wrong=wrong
+            self.prompts=[]
         def ask(self,messages,*,max_tokens):
-            self.prompt=messages[0]["content"]
-            return {"hypothesis":{"scope":"C NPD",
-                    "clauses":[{"clause_id":"rev.c1","text":"rule"}]},
-                    "predictions":self.predictions}
-    client=Client(good)
-    result=revise(client,vs,observations,1024,diagnostic="earlier_error")
+            prompt=messages[0]["content"]
+            self.prompts.append(prompt)
+            if "Return JSON object with hypothesis:" in prompt:
+                return {"hypothesis":{"scope":"C NPD","clauses":[{"clause_id":"rev.c1","text":"rule"}]},
+                        "predictions":[{"witness_id":"p","verdict":"safe"}]}
+            return {"cited_clause_id":"rev.c1","verdict":
+                    "safe" if self.wrong or "return 0" in prompt else "vulnerable"}
+    client=Client()
+    result=revise(client,vs,observations,1024,sources_by_id=sources,diagnostic="earlier_error")
     assert result["id"]=="H_rev@v1"
-    assert "previous_error=earlier_error" in client.prompt
-    assert '[{"witness_id": "<id>", "verdict": "vulnerable" | "safe"}]' in client.prompt
-    assert client.prompt.startswith("Return JSON object with hypothesis:")
-    for predictions,detail in (
-        ({"p":"vulnerable","n":"safe"},"expected_list"),
-        (good[:1],"missing=n"),
-        (good+[{"witness_id":"extra","verdict":"safe"}],"extra=extra"),
-        ([good[0],{"witness_id":"n","verdict":"vulnerable"}],"wrong=n")):
-        with pytest.raises(ValueError,match="revision_replay_failed:"+detail):
-            revise(Client(predictions),vs,observations,1024)
+    assert "previous_error=earlier_error" in client.prompts[0]
+    assert "observed_axes" in client.prompts[0]
+    assert "witness_id" not in client.prompts[0]
+    assert client.prompts[0].startswith("Return JSON object with hypothesis:")
+    assert [r["matched"] for r in result["replay_results"]]==[True,True]
+    with pytest.raises(ValueError,match="revision_blind_replay_failed:wrong=p"):
+        revise(Client(wrong=True),vs,observations,1024,sources_by_id=sources)
+    with pytest.raises(ValueError,match="missing_witness_source:n"):
+        revise(Client(),vs,observations,1024,sources_by_id={"p":sources["p"]})
 
 
 def test_revision_scope_diagnostic_retries_and_accepts_top_level_json():
     from varyroot_v2.stage_b.calibrator import revise
     from varyroot_v2.stage_b.pipeline import _revise_with_retry
     observations=[
-        {"witness_id":"p","static_expectation":"alert","mechanical_axis":"direct_unguarded"},
-        {"witness_id":"n","static_expectation":"quiet","mechanical_axis":"early_return_guard"}]
-    predictions=[{"witness_id":"p","verdict":"vulnerable"},
-                 {"witness_id":"n","verdict":"safe"}]
+        {"witness_id":"p","static_expectation":"alert","mechanical_axis":"direct_unguarded","target_function":"case_p"},
+        {"witness_id":"n","static_expectation":"quiet","mechanical_axis":"early_return_guard","target_function":"case_n"}]
+    sources={"p":"int case_p(void) { return 1; }","n":"int case_n(void) { return 0; }"}
     clauses=[{"clause_id":"rev.c1","text":"C NPD rule"}]
     class Client:
         def __init__(self):
             self.prompts=[]
+            self.revisions=0
         def ask(self,messages,*,max_tokens):
-            self.prompts.append(messages[0]["content"])
-            if len(self.prompts)==1:
-                return {"hypothesis":{"scope":"","clauses":clauses,"predictions":predictions}}
-            return {"scope":"C NPD","clauses":clauses,"predictions":predictions}
+            prompt=messages[0]["content"]
+            self.prompts.append(prompt)
+            if "Return JSON object with hypothesis:" in prompt:
+                self.revisions+=1
+                if self.revisions==1:
+                    return {"hypothesis":{"scope":"","clauses":clauses}}
+                return {"scope":"C NPD","clauses":clauses}
+            return {"cited_clause_id":"rev.c1","verdict":"safe" if "return 0" in prompt else "vulnerable"}
     client=Client()
-    revision=_revise_with_retry(client,versions(),observations,1024)
+    revision=_revise_with_retry(client,versions(),observations,1024,
+                                sources_by_id=sources,falsification_log=())
     assert revision["id"]=="H_rev@v1"
     assert "previous_error=invalid_revision:scope_must_be_nonempty_string" in client.prompts[1]
     assert "hypothesis.scope must be a non-empty plain string" in client.prompts[0]
@@ -633,12 +658,12 @@ def test_revision_scope_diagnostic_retries_and_accepts_top_level_json():
             def ask(self,*args,**kwargs):
                 return {"hypothesis":{"scope":scope,"clauses":clauses}}
         with pytest.raises(ValueError,match="invalid_revision:scope_must_be_nonempty_string"):
-            revise(InvalidClient(),versions(),observations,1024)
+            revise(InvalidClient(),versions(),observations,1024,sources_by_id=sources)
     class MissingClient:
         def ask(self,*args,**kwargs):
             return {}
     with pytest.raises(ValueError,match="invalid_revision:missing_hypothesis_object"):
-        revise(MissingClient(),versions(),observations,1024)
+        revise(MissingClient(),versions(),observations,1024,sources_by_id=sources)
     for bad_clauses,code in (
         ([], "invalid_revision:clauses_must_be_nonempty_list"),
         ([{"clause_id":"","text":"rule"}],
@@ -647,8 +672,7 @@ def test_revision_scope_diagnostic_retries_and_accepts_top_level_json():
             def ask(self,*args,**kwargs):
                 return {"hypothesis":{"scope":"C NPD","clauses":bad_clauses}}
         with pytest.raises(ValueError,match=code):
-            revise(InvalidClausesClient(),versions(),observations,1024)
-
+            revise(InvalidClausesClient(),versions(),observations,1024,sources_by_id=sources)
 
 
 def test_nonnull_lib_call_is_alert_axis(tmp_path):
@@ -732,7 +756,7 @@ def test_base_bundle_inherits_proved_witnesses_and_covered_axes(tmp_path,monkeyp
     monkeypatch.setattr(pipeline,"load_intake",lambda _:{
         "seed":{"seed_id":"s","family":"npd","assumptions":[]},
         "paths":seed_paths,"versions":vs,"alive":{v["id"] for v in vs},
-        "observations":seed_obs,"seen_ast":set()})
+        "observations":[dict(o) for o in seed_obs],"seen_ast":set()})
     base_dir=tmp_path/"base"; (base_dir/"witnesses").mkdir(parents=True)
     old=[]
     for ident,axis,expectation,guard in (
@@ -774,6 +798,32 @@ def test_base_bundle_inherits_proved_witnesses_and_covered_axes(tmp_path,monkeyp
     assert {"old_pos","old_neg"}<=captured["seen_ids"]
     assert (out/"witnesses"/"old_pos.c").read_bytes()==(base_dir/"witnesses"/"old_pos.c").read_bytes()
     assert (out/"old_pos.observation.json").is_file()
+    import hashlib
+    inherited={o["witness_id"]:o for o in result["dynamic_observations"]}
+    for ident in ("old_pos","old_neg"):
+        raw=(base_dir/"witnesses"/f"{ident}.c").read_bytes()
+        assert inherited[ident]["source_sha256"]==hashlib.sha256(raw).hexdigest()
+        assert inherited[ident]["source_sha256_origin"]=="recomputed_on_legacy_copy"
+    base["dynamic_observations"][0]["source_sha256"]=inherited["old_pos"]["source_sha256"]
+    base["dynamic_observations"][0]["source_sha256_origin"]="adjudicated_source"
+    base["dynamic_observations"][1]["source_sha256"]=inherited["old_neg"]["source_sha256"]
+    base_path.write_text(json.dumps(base))
+    matched=pipeline.run(tmp_path/"seed.json",tmp_path/"matched",Client(),max_rounds=0,
+                         base_bundle=base_path)
+    matched_obs={o["witness_id"]:o for o in matched["dynamic_observations"]}
+    assert matched_obs["old_pos"]["source_sha256_origin"]=="adjudicated_source"
+    assert matched_obs["old_neg"]["source_sha256_origin"]=="inherited_from_base"
+    original=(base_dir/"witnesses/old_pos.c").read_bytes()
+    (base_dir/"witnesses/old_pos.c").write_bytes(original+b"\n// tampered\n")
+    with pytest.raises(ValueError,match="^incompatible_base_bundle$"):
+        pipeline.run(tmp_path/"seed.json",tmp_path/"tampered",Client(),max_rounds=0,
+                     base_bundle=base_path)
+    (base_dir/"witnesses/old_pos.c").write_bytes(original)
+    base["dynamic_observations"][0]["source_sha256"]="BAD_HASH"
+    base_path.write_text(json.dumps(base))
+    with pytest.raises(ValueError,match="^incompatible_base_bundle$"):
+        pipeline.run(tmp_path/"seed.json",tmp_path/"bad_hash",Client(),max_rounds=0,
+                     base_bundle=base_path)
 
 
 @pytest.mark.parametrize("field,bad",[("family","dbz"),("seed_id","other")])
@@ -873,3 +923,209 @@ def test_base_bundle_seed_contradiction_still_fails_closed(tmp_path,monkeypatch)
     result=pipeline.run(tmp_path/'seed.json',tmp_path/'out',NoCalls(),max_rounds=0,base_bundle=path)
     assert result['status']=='unresolved'
     assert result['diagnostic']=='seed_intake_not_proven'
+
+
+def test_stage_b_intake_preserves_distinguishing_scenario_and_initial_prediction(tmp_path, monkeypatch):
+    import hashlib
+    from varyroot_v2.stage_b import intake
+
+    s0 = {"id": "S0", "scope": "C NPD",
+          "clauses": [{"clause_id": "S0.c1", "text": "Null dereference is unsafe"}]}
+    h1 = {"id": "H1", "scope": "C NPD",
+          "clauses": [{"clause_id": "H1.c1", "text": "A guard may suffice"}],
+          "distinguishing_scenario": "  guard logs but falls through  ", "prediction": "safe"}
+    h2 = {"id": "H2", "scope": "C NPD",
+          "clauses": [{"clause_id": "H2.c1", "text": "The guard must exit"}],
+          "distinguishing_scenario": "guard logs but falls through", "prediction": "vulnerable"}
+    frozen = intake._freeze(h1)
+    assert frozen["distinguishing_scenario"] == "guard logs but falls through"
+    assert frozen["initial_prediction"] == "safe"
+    assert len(frozen["sha256"]) == 64
+    assert intake._freeze({**h1, "distinguishing_scenario": "different guard"})["sha256"] != frozen["sha256"]
+    assert intake._freeze({**h1, "prediction": "vulnerable"})["sha256"] != frozen["sha256"]
+    assert "distinguishing_scenario" not in intake._freeze(s0)
+    assert "initial_prediction" not in intake._freeze(s0)
+    invalid = intake._freeze({**h1, "distinguishing_scenario": "  ", "prediction": []})
+    assert "distinguishing_scenario" not in invalid
+    assert "initial_prediction" not in invalid
+
+    before = "harness_before.c"
+    after = "harness_after.c"
+    (tmp_path / before).write_text("int before(void) { return 0; }\n")
+    (tmp_path / after).write_text("int after(void) { return 0; }\n")
+    bundle = {
+        "status": "ready_for_stage_b", "seed_id": "synthetic", "family": "npd",
+        "language": "c", "std": "c11", "oracle": "ubsan_asan",
+        "target_function": "case_x", "harness_files": {"before": before, "after": after},
+        "toolchain": {"source_sha256": hashlib.sha256((tmp_path / after).read_bytes()).hexdigest()},
+        "source_sha256": "synthetic-source", "assumptions": [], "introduced_macros_and_stubs": [],
+        "trigger_args": ["null"], "benign_args": [["ok"]],
+        "oracle_observations": {"before": "confirmed_trigger", "after": "guarded_on_input"},
+        "s0": s0, "hypotheses": [h1, h2],
+    }
+    path = tmp_path / "seed_bundle.json"
+    path.write_text(json.dumps(bundle))
+    monkeypatch.setattr(intake, "adjudicate",
+                        lambda *a, **k: {"dynamic_verdict": "synthetic"})
+    versions_by_id = {v["id"]: v for v in intake.load_intake(path)["versions"]}
+    for ident, prediction in (("H1@v1", "safe"), ("H2@v1", "vulnerable")):
+        assert versions_by_id[ident]["distinguishing_scenario"] == "guard logs but falls through"
+        assert versions_by_id[ident]["initial_prediction"] == prediction
+    assert "distinguishing_scenario" not in versions_by_id["S0@v1"]
+    assert "initial_prediction" not in versions_by_id["S0@v1"]
+
+
+def test_witness_gen_round1_disambiguate_includes_distinguishing_scenario(tmp_path):
+    vs = versions()
+    vs[0]["distinguishing_scenario"] = "guard logs but falls through"
+    vs[0]["initial_prediction"] = "safe"
+    vs[1]["distinguishing_scenario"] = "guard logs but falls through"
+    vs[1]["initial_prediction"] = "vulnerable"
+    seed = {"family": "npd", "assumptions": [], "harness_before": "", "harness_after": ""}
+    phrase = ("For round 1 disambiguation, include at least one witness specifically testing "
+              "the registered distinguishing_scenario")
+
+    class PromptClient:
+        def __init__(self):
+            self.prompts = []
+
+        def ask(self, messages, *, max_tokens):
+            self.prompts.append(messages[0]["content"])
+            raise RuntimeError("prompt_captured")
+
+    for round_no, alive, expect_instruction in (
+        (1, {v["id"] for v in vs}, True),
+        (2, {v["id"] for v in vs}, False),
+        (1, {vs[0]["id"]}, False),
+    ):
+        client = PromptClient()
+        with pytest.raises(RuntimeError, match="prompt_captured"):
+            generate_and_preregister(client, round_no, tmp_path, vs, alive, seed,
+                                     set(), set(), 1024)
+        prompt = client.prompts[0]
+        assert "distinguishing_scenario" in prompt
+        assert "guard logs but falls through" in prompt
+        assert "initial_prediction" in prompt
+        assert (phrase in prompt) is expect_instruction
+
+
+def test_adjudicator_rejects_mismatched_crash_kind_for_family(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from varyroot_v2.stage_b import adjudicator as module
+    source = ("#include <stdio.h>\n#include <stdlib.h>\n"
+              "int target(int d) { return 100 / d; }\n"
+              "int main(int argc, char **argv) { int r=target(atoi(argv[1])); "
+              'printf("VR_RET=%d\\n",r); return 0; }\n')
+    path = tmp_path / "witness.c"; path.write_text(source)
+    monkeypatch.setattr(module, "run_isolated", lambda *a, **k:
+                        SimpleNamespace(returncode=1, stderr="AddressSanitizer: SEGV", stdout=""))
+    sink_line = source.splitlines()[2]
+    def fake_symbolize(raw, binary):
+        return {"crash_kind": "asan:SEGV", "crash_file": str(binary.parent / "witness.c"),
+                "crash_line": 3, "crash_col": sink_line.index("/") + 1}
+    monkeypatch.setattr(module, "symbolize_sanitizer_log", fake_symbolize)
+    result = module.adjudicate("case", path,
+        {"trigger_args": ["0"], "benign_args": [["2"]]}, "target", family="dbz")
+    assert result["dynamic_verdict"] == "confirmed_trigger", result
+    assert result["sink_match"] is True, result
+    assert result["static_expectation"] == "undetermined", result
+    assert result["proof_kind"] == "outside_narrow_whitelist", result
+    assert result["counts_for_axis_gate"] is False, result
+    assert result["reason"] == "crash_kind_family_mismatch", result
+
+
+def test_stage_b_pipeline_covered_axes_ignores_out_of_catalog_axes(tmp_path, monkeypatch):
+    from varyroot_v2.core.families import get_family
+    from varyroot_v2.stage_b import pipeline
+    profile = get_family("dbz")
+    before = tmp_path / "before.c"; after = tmp_path / "after.c"
+    before.write_text("int before(void) { return 0; }\n")
+    after.write_text("int after(void) { return 0; }\n")
+    observations = [
+        {"witness_id": ident, "static_expectation": side,
+         "mechanical_axis": axis, "scenario_tag": ident,
+         "counts_for_axis_gate": True}
+        for ident, side, axis in (
+            ("w_seed_pos", "alert", "direct_div_zero"),
+            ("w_seed_neg", "quiet", "early_return_zero_guard"),
+            ("bogus_pos", "alert", "invented_axis"),
+            ("bogus_neg", "quiet", "early_return_guard"))]
+    versions = [{"id": f"H{i}@v1", "scope": "C DBZ", "sha256": f"sha{i}",
+                 "clauses": [{"clause_id": f"c{i}", "text": "rule"}]}
+                for i in (1, 2)]
+    context = {"seed": {"seed_id": "s", "family": "dbz", "assumptions": []},
+               "paths": {"before": before, "after": after}, "versions": versions,
+               "alive": {v["id"] for v in versions}, "observations": observations,
+               "seen_ast": set()}
+    monkeypatch.setattr(pipeline, "load_intake", lambda _: context)
+    captured = []
+    def stop_before_prereg(*args, **kwargs):
+        captured.append(kwargs["covered_axes"])
+        raise ValueError("stop_after_axis_capture")
+    monkeypatch.setattr(pipeline, "generate_and_preregister", stop_before_prereg)
+    class Client:
+        calls = 0
+        spent = 0.0
+    pipeline.run(tmp_path / "seed.json", tmp_path / "out", Client(), max_rounds=1)
+    assert len(captured) == 2
+    for axes in captured:
+        assert axes["w_pos"] == ["direct_div_zero"]
+        assert axes["w_neg"] == ["early_return_zero_guard"]
+        assert axes["missing_for_w_pos"] == sorted(profile.pos_axis_catalog - {"direct_div_zero"})
+        assert axes["missing_for_w_neg"] == sorted(profile.neg_axis_catalog - {"early_return_zero_guard"})
+
+
+def test_stage_b_seed_and_generated_source_hashes_are_bound_in_memory(tmp_path,monkeypatch):
+    import hashlib
+    from varyroot_v2.stage_b import pipeline
+    before=tmp_path/"before.c";after=tmp_path/"after.c"
+    before.write_text(source("",ident="seedp"))
+    after.write_text(source("if (!h) return -1;",ident="seedn"))
+    seed_obs=[{"witness_id":"w_seed_pos","scenario_tag":"seed_before",
+               "static_expectation":"alert","mechanical_axis":"direct_unguarded",
+               "counts_for_axis_gate":True},
+              {"witness_id":"w_seed_neg","scenario_tag":"seed_after",
+               "static_expectation":"quiet","mechanical_axis":"early_return_guard",
+               "counts_for_axis_gate":True}]
+    version=versions()[0]
+    monkeypatch.setattr(pipeline,"load_intake",lambda _:{
+        "seed":{"seed_id":"s","family":"npd","assumptions":[]},
+        "paths":{"before":before,"after":after},"versions":[version],
+        "alive":{version["id"]},"observations":seed_obs,"seen_ast":set()})
+    generated=source("",ident="new")
+    monkeypatch.setattr(pipeline,"generate_and_preregister",lambda *a,**k:{
+        "round":1,"mode":"stress_survivor","prereg_sha256":"locked",
+        "witnesses":[{"id":"new","scenario_tag":"new_scenario","source":generated,
+                      "execution":{**EXEC,"target_op":"case_new"},"model_hints":{}}]})
+    monkeypatch.setattr(pipeline,"adjudicate",lambda ident,*a,**k:{
+        "witness_id":ident,"static_expectation":"undetermined",
+        "mechanical_axis":"unclassified","counts_for_axis_gate":False})
+    class Client:
+        calls=0
+        spent=0.0
+    out=tmp_path/"out"
+    bundle=pipeline.run(tmp_path/"seed.json",out,Client(),max_rounds=1)
+    observations={o["witness_id"]:o for o in bundle["dynamic_observations"]}
+    for ident,src in (("w_seed_pos",before),("w_seed_neg",after)):
+        raw=src.read_bytes()
+        assert observations[ident]["source_sha256"]==hashlib.sha256(raw).hexdigest()
+        assert observations[ident]["source_sha256_origin"]=="seed_intake_copy"
+        assert (out/"witnesses"/(ident+".c")).read_bytes()==raw
+    saved=json.loads((out/"seed_intake.observations.json").read_text())
+    assert all(o["source_sha256_origin"]=="seed_intake_copy" and len(o["source_sha256"])==64
+               for o in saved)
+    assert observations["new"]["source_sha256"]==hashlib.sha256(generated.encode()).hexdigest()
+    assert observations["new"]["source_sha256_origin"]=="adjudicated_source"
+    assert (out/"witnesses/new.c").read_bytes()==generated.encode()
+
+
+def test_revision_non_ascii_sha256_matches_intake_digest():
+    from varyroot_v2.stage_b.calibrator import revise
+    from varyroot_v2.stage_b.intake import _digest
+    class Client:
+        def ask(self,messages,*,max_tokens):
+            return {"hypothesis":{"scope":"非 ASCII 规则",
+                                  "clauses":[{"clause_id":"c","text":"指针安全"}]}}
+    record=revise(Client(),[],[],1024,sources_by_id={})
+    assert record["sha256"]==_digest({k:v for k,v in record.items()
+                                       if k not in {"sha256","replay_results"}})

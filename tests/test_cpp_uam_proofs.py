@@ -1,4 +1,5 @@
 """C++17 unique_ptr move proofs against Clang's real AST."""
+import hashlib
 import json
 from pathlib import Path
 import pytest
@@ -117,11 +118,19 @@ def test_stage_c_intake_excludes_cpp_primitives_and_short_names(tmp_path, monkey
         observations.append({"witness_id": ident, "source_relpath": ident + ".cpp",
                              "target_function": "eval", "target_sink_spans": [
                                  {"begin": [1, 1], "end": [1, 2]}],
-                             "static_expectation": expectation})
+                             "static_expectation": expectation,
+                             "source_sha256": hashlib.sha256(source.encode()).hexdigest()})
+    winner={"id":"H1@v1","scope":"C++ Use After Move",
+            "clauses":[{"clause_id":"c1","text":"rule"}]}
+    winner["sha256"]=hashlib.sha256(json.dumps(winner,sort_keys=True,separators=(",",":"),
+                                      ensure_ascii=False).encode("utf-8")).hexdigest()
     bundle = {"seed_id": "cpp", "family": "cpp_uam", "language": "c++", "std": "c++17",
               "status": "calibrated", "hypotheses_and_predictions": {
-                  "versions": [{"id": "S0@v1"}]}, "dynamic_observations": observations,
-              "static_proofs_and_split": {"s_star": {"contract_roles": ["customMoveConsumeCall"]},
+                  "versions": [{"id": "S0@v1"},winner],"alive_ids":[winner["id"]]},
+              "dynamic_observations": observations,
+              "static_proofs_and_split": {"s_star": {"contract_roles": ["customMoveConsumeCall"],
+                  "winner_id":winner["id"],"winner_sha256":winner["sha256"],
+                  "scope":winner["scope"],"clauses":winner["clauses"]},
                   "stage_c_split": {"w_pos_ids": ["a"], "w_neg_ids": ["b"],
                                     "undetermined_ids": []}}}
     path = root / "calibration_bundle.json"

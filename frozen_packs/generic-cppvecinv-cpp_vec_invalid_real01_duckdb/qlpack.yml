@@ -1,4 +1,0 @@
-name: varyroot/generic-cppvecinv
-version: 0.0.1
-dependencies:
-  codeql/cpp-all: 12.2.0

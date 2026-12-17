@@ -8,3 +8,4 @@ requires-python = ">=3.11"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 norecursedirs = ["runs", "tmp", ".git"]
+markers = ["linux_toolchain: requires Linux clang-18, llvm-cov-18, Docker sandbox, or CodeQL"]

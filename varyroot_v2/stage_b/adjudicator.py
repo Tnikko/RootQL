@@ -5,7 +5,7 @@ from varyroot_v2.core.config import TMP_ROOT
 from varyroot_v2.core.sandbox import (dump_ast_json, compile_sanitizer, run_isolated,
     symbolize_sanitizer_log, measure_coverage_regions)
 from .proofs import get_proof
-from varyroot_v2.core.families import get_family
+from varyroot_v2.core.families import get_family, crash_kind_matches_family
 
 def adjudicate(witness_id, source_path, execution, target_function, *, language="c", std="c11", seen_ast=None, family="npd"):
     """Every call requires a previously locked preregistration or Stage A seed receipt."""
@@ -62,8 +62,10 @@ def adjudicate(witness_id, source_path, execution, target_function, *, language=
             result["sink_match"]=(Path(crash.get("crash_file") or "").resolve()==src.resolve()
                                   and None not in pos and any(a<=pos<=b for a,b in spans))
             result["sanitizer_exit_code"]=crash_run.returncode
+            family_match=(crash_kind_matches_family(family,crash["crash_kind"])
+                          if crash_run.returncode and crash.get("crash_kind") else False)
             if (crash_run.returncode and crash.get("crash_kind")
-                and result["sink_match"] and len(sinks)>1):
+                and result["sink_match"] and family_match and len(sinks)>1):
                 matched_sinks=[sink for sink in sinks if any(
                     span[0]<=pos<=span[1] for node in family_proof._walk(sink)
                     for span in [family_proof._span(node,source)] if span)]
@@ -77,9 +79,12 @@ def adjudicate(witness_id, source_path, execution, target_function, *, language=
                     result["counts_for_axis_gate"]=result["mechanical_axis"]!="unclassified"
             if crash_run.returncode and crash.get("crash_kind"):
                 result["dynamic_verdict"]="confirmed_trigger"
-                if result["sink_match"]:
+                if result["sink_match"] and family_match:
                     result["static_expectation"]="alert"
                     result["proof_kind"]="sanitizer_sink_match"
+                elif result["sink_match"]:
+                    result["counts_for_axis_gate"]=False
+                    result["reason"]="crash_kind_family_mismatch"
                 return result
             if crash_run.returncode or "runtime error:" in crash_run.stderr or "AddressSanitizer" in crash_run.stderr:
                 return result

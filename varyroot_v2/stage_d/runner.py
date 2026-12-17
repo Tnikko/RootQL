@@ -62,12 +62,15 @@ def count_overlay_clauses(contract_text, signatures):
 def run_pack_queries(pack, master_db, contract_text, out_dir, *, timeout=900):
     TMP_ROOT.mkdir(exist_ok=True)
     out_dir=Path(out_dir)
+    pack_mode=pack.get("pack_mode","paired")
+    labels={"paired":("q0","qstar"),"q0_only":("q0",),
+            "qstar_only":("qstar",)}[pack_mode]
+    receipts={}
+    rows={}
     with TemporaryDirectory(dir=TMP_ROOT) as directory:
         work=Path(directory)
         work_pack=work/"pack"
         work_pack.mkdir()
-        cache0=work/"cache_q0"
-        cachestar=work/"cache_qstar"
         try:
             for source in Path(pack["path"]).iterdir():
                 if source.name!="SHA256SUMS":
@@ -75,22 +78,22 @@ def run_pack_queries(pack, master_db, contract_text, out_dir, *, timeout=900):
             contract=work_pack/pack["contract_file"]
             contract.chmod(contract.stat().st_mode|stat.S_IWUSR)
             contract.write_text(contract_text)
-            q0=work_pack/pack["q0_query"]
-            qstar=work_pack/pack["qstar_query"]
-            codeql.compile_pack(work_pack,[q0],cache0,work/"logs_q0")
-            r0,rows0=codeql.run_query(master_db,q0,cache=cache0,timeout=timeout,
-                                       log_path=work/"q0.log")
-            codeql.rmtree_readonly(cache0)
-            codeql.compile_pack(work_pack,[qstar],cachestar,work/"logs_qstar")
-            rstar,rowsstar=codeql.run_query(master_db,qstar,cache=cachestar,timeout=timeout,
-                                            log_path=work/"qstar.log")
+            for label in labels:
+                cache=work/("cache_"+label)
+                query=work_pack/pack[label+"_query"]
+                try:
+                    codeql.compile_pack(work_pack,[query],cache,work/("logs_"+label))
+                    receipts[label],rows[label]=codeql.run_query(
+                        master_db,query,cache=cache,timeout=timeout,
+                        log_path=work/(label+".log"))
+                finally:
+                    codeql.rmtree_readonly(cache)
         finally:
-            codeql.rmtree_readonly(cache0)
-            codeql.rmtree_readonly(cachestar)
             codeql.rmtree_readonly(work_pack)
-    _write_csv(out_dir/"q0.csv",codeql.CSV_COLUMNS,rows0)
-    _write_csv(out_dir/"qstar.csv",codeql.CSV_COLUMNS,rowsstar)
-    return r0,rstar,{"q0":_counts(rows0),"qstar":_counts(rowsstar)}
+    for label in labels:
+        _write_csv(out_dir/(label+".csv"),codeql.CSV_COLUMNS,rows[label])
+    return receipts.get("q0"),receipts.get("qstar"),{
+        label:_counts(rows[label]) for label in labels}
 
 
 def _normalized_signatures(text):

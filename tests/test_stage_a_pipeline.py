@@ -234,3 +234,38 @@ def test_before_clean_run_reports_return_code_and_crash_kind():
     pair = assemble(seed, answer)
     with pytest.raises(ValueError, match='before_not_confirmed_trigger:rc=0,kind=None'):
         observe(seed, pair)
+
+
+def test_observe_rejects_before_crashing_on_benign_args(monkeypatch):
+    from types import SimpleNamespace
+    from varyroot_v2.stage_a import oracle
+
+    seed = load_seed(SEED)
+    pair = assemble(seed, response())
+    monkeypatch.setattr(oracle, "compile_sanitizer", lambda *a, **k: None)
+    monkeypatch.setattr(oracle, "symbolize_sanitizer_log",
+                        lambda *a, **k: {"crash_kind": "asan:test", "crash_line": None,
+                                        "crash_function": pair["target"]})
+    monkeypatch.setattr(oracle, "measure_coverage_regions",
+                        lambda *a, **k: {"regions": [], "stdout": "VR_RET=0\n"})
+
+    for failure in (
+        {"returncode": 1, "stderr": "", "stdout": ""},
+        {"returncode": 0, "stderr": "runtime error: test", "stdout": "VR_RET=0\n"},
+        {"returncode": 0, "stderr": "", "stdout": "missing return marker\n"},
+    ):
+        called = []
+
+        def fake_run(binary, args):
+            called.append(binary.name)
+            if binary.name == "harness_before.bin" and args == ["0"]:
+                return SimpleNamespace(returncode=1, stderr="AddressSanitizer", stdout="")
+            if binary.name == "harness_before.bin" and args == ["1"]:
+                return SimpleNamespace(**failure)
+            return SimpleNamespace(returncode=0, stderr="", stdout="VR_RET=0\n")
+
+        monkeypatch.setattr(oracle, "run_isolated", fake_run)
+        with pytest.raises(ValueError, match="^before_benign_not_clean$"):
+            oracle.observe(seed, pair)
+        assert called == ["harness_before.bin", "harness_before.bin"]
+        assert "harness_after.bin" not in called
